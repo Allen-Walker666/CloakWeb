@@ -179,38 +179,25 @@ private fun buildFileChooserIntent(
         ?.distinct()
         .orEmpty()
 
-    val primaryType: String
-    var extraMimeTypes: Array<String>? = null
-
-    when {
-        validMimeTypes.isEmpty() || validMimeTypes.any { it == "*/*" } -> {
-            primaryType = "*/*"
+    val extraMimeTypes: Array<String>? = when {
+        validMimeTypes.isEmpty() || validMimeTypes.any { it == "*/*" } -> null
+        validMimeTypes.all { it.startsWith("image/") } -> arrayOf("image/*")
+        validMimeTypes.any { it.startsWith("image/") } -> {
+            (listOf("image/*") + validMimeTypes.filterNot { it.startsWith("image/") })
+                .distinct()
+                .toTypedArray()
         }
-        validMimeTypes.all { it.startsWith("image/") } -> {
-            primaryType = "image/*"
-        }
-        validMimeTypes.all { it.startsWith("video/") } -> {
-            primaryType = "video/*"
-        }
-        validMimeTypes.all { it.startsWith("audio/") } -> {
-            primaryType = "audio/*"
-        }
-        validMimeTypes.size == 1 -> {
-            primaryType = validMimeTypes.first()
-        }
-        else -> {
-            primaryType = "*/*"
-            extraMimeTypes = validMimeTypes.toTypedArray()
-        }
+        else -> validMimeTypes.toTypedArray()
     }
 
-    return Intent(Intent.ACTION_GET_CONTENT).apply {
+    return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
         addCategory(Intent.CATEGORY_OPENABLE)
-        type = primaryType.ifBlank { "*/*" }
-        if (extraMimeTypes != null) {
+        type = "*/*"
+        if (extraMimeTypes != null && extraMimeTypes.isNotEmpty()) {
             putExtra(Intent.EXTRA_MIME_TYPES, extraMimeTypes)
         }
         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 }
 
@@ -970,31 +957,28 @@ fun BrowserScreen(
 
                 val allowMultiple =
                     fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
-                val chooserIntent = buildFileChooserIntent(fileChooserParams, allowMultiple)
+                val openDocumentIntent = buildFileChooserIntent(fileChooserParams, allowMultiple)
 
                 try {
                     currentExternalLaunchCallback()
-                    currentFileChooserLauncher.launch(chooserIntent)
-                } catch (_: ActivityNotFoundException) {
-                    val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    currentFileChooserLauncher.launch(openDocumentIntent)
+                } catch (_: Exception) {
+                    val fallbackGetContentIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = "*/*"
                         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     try {
                         currentExternalLaunchCallback()
                         currentFileChooserLauncher.launch(
-                            Intent.createChooser(fallbackIntent, fileChooserTitle)
+                            Intent.createChooser(fallbackGetContentIntent, fileChooserTitle)
                         )
                     } catch (_: Exception) {
                         pendingFileUpload.cancelPending()
                         Toast.makeText(context, fileChooserErrorMsg, Toast.LENGTH_SHORT).show()
                         return true
                     }
-                } catch (_: Exception) {
-                    pendingFileUpload.cancelPending()
-                    Toast.makeText(context, fileChooserErrorMsg, Toast.LENGTH_SHORT).show()
-                    return true
                 }
                 return true
             }
