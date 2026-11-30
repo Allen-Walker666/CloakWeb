@@ -177,6 +177,8 @@
     <string name="browser_download_failed">Не удалось начать загрузку файла</string>
     <string name="browser_external_no_app">Не найдено приложение для открытия ссылки</string>
     <string name="browser_share_chooser">Поделиться ссылкой</string>
+    <string name="browser_file_chooser_title">Выберите файл</string>
+    <string name="browser_file_chooser_error">Не удалось открыть проводник для выбора файла</string>
 
     <!-- Force Dark & App Lock (PIN / Biometrics) -->
     <string name="settings_force_dark_web_title">Затемнять светлые сайты</string>

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -17,6 +18,7 @@ import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
@@ -28,6 +30,7 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -98,9 +101,140 @@ private class TabWebViewHolder(
     var lastAppliedProfileSignature: String = ""
 )
 
-private class PendingFileUploadRef(
-    var callback: ValueCallback<Array<Uri>>? = null
+private class PendingFileUploadRef {
+    private var callback: ValueCallback<Array<Uri>>? = null
+
+    @Synchronized
+    fun replace(newCallback: ValueCallback<Array<Uri>>?) {
+        val previous = callback
+        callback = newCallback
+        if (previous != null) {
+            runCatching { previous.onReceiveValue(null) }
+        }
+    }
+
+    @Synchronized
+    fun take(): ValueCallback<Array<Uri>>? {
+        val current = callback
+        callback = null
+        return current
+    }
+
+    @Synchronized
+    fun cancelPending() {
+        val current = callback
+        callback = null
+        if (current != null) {
+            runCatching { current.onReceiveValue(null) }
+        }
+    }
+}
+
+private val COMMON_EXTENSION_MIME_FALLBACK = mapOf(
+    "jpg" to "image/jpeg",
+    "jpeg" to "image/jpeg",
+    "png" to "image/png",
+    "webp" to "image/webp",
+    "gif" to "image/gif",
+    "bmp" to "image/bmp",
+    "heic" to "image/heic",
+    "heif" to "image/heif",
+    "svg" to "image/svg+xml",
+    "mp4" to "video/mp4",
+    "webm" to "video/webm",
+    "mov" to "video/quicktime",
+    "mp3" to "audio/mpeg",
+    "wav" to "audio/wav",
+    "ogg" to "audio/ogg",
+    "pdf" to "application/pdf",
+    "txt" to "text/plain",
+    "csv" to "text/csv",
+    "json" to "application/json",
+    "zip" to "application/zip"
 )
+
+private fun normalizeMimeToken(rawToken: String): String? {
+    val token = rawToken.trim().lowercase()
+    if (token.isEmpty()) return null
+    if (token.startsWith(".")) {
+        val ext = token.removePrefix(".")
+        if (ext.isEmpty()) return null
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: COMMON_EXTENSION_MIME_FALLBACK[ext]
+    }
+    val slashIdx = token.indexOf('/')
+    if (slashIdx > 0 && slashIdx < token.lastIndex && token.indexOf('/', slashIdx + 1) == -1 && !token.contains(' ')) {
+        return token
+    }
+    return null
+}
+
+private fun buildFileChooserIntent(
+    fileChooserParams: WebChromeClient.FileChooserParams?,
+    allowMultiple: Boolean
+): Intent {
+    val validMimeTypes = fileChooserParams?.acceptTypes
+        ?.flatMap { entry -> entry.split(',') }
+        ?.mapNotNull { normalizeMimeToken(it) }
+        ?.distinct()
+        .orEmpty()
+
+    val primaryType: String
+    var extraMimeTypes: Array<String>? = null
+
+    when {
+        validMimeTypes.isEmpty() || validMimeTypes.any { it == "*/*" } -> {
+            primaryType = "*/*"
+        }
+        validMimeTypes.all { it.startsWith("image/") } -> {
+            primaryType = "image/*"
+        }
+        validMimeTypes.all { it.startsWith("video/") } -> {
+            primaryType = "video/*"
+        }
+        validMimeTypes.all { it.startsWith("audio/") } -> {
+            primaryType = "audio/*"
+        }
+        validMimeTypes.size == 1 -> {
+            primaryType = validMimeTypes.first()
+        }
+        else -> {
+            primaryType = "*/*"
+            extraMimeTypes = validMimeTypes.toTypedArray()
+        }
+    }
+
+    return Intent(Intent.ACTION_GET_CONTENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = primaryType.ifBlank { "*/*" }
+        if (extraMimeTypes != null) {
+            putExtra(Intent.EXTRA_MIME_TYPES, extraMimeTypes)
+        }
+        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
+    }
+}
+
+private fun extractFileChooserUris(resultCode: Int, data: Intent?): Array<Uri>? {
+    if (resultCode != Activity.RESULT_OK || data == null) return null
+    val uris = mutableListOf<Uri>()
+    val clipData = data.clipData
+    if (clipData != null && clipData.itemCount > 0) {
+        for (i in 0 until clipData.itemCount) {
+            clipData.getItemAt(i)?.uri?.let { uris.add(it) }
+        }
+    }
+    if (uris.isEmpty()) {
+        data.data?.let { uris.add(it) }
+    }
+    if (uris.isEmpty()) {
+        runCatching {
+            WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+        }.getOrNull()?.let { parsed ->
+            uris.addAll(parsed)
+        }
+    }
+    return if (uris.isNotEmpty()) uris.toTypedArray() else null
+}
 
 private val DANGEROUS_WEB_SCHEMES = setOf(
     "javascript", "vbscript", "file", "data", "content", "blob", "about"
@@ -251,6 +385,8 @@ fun BrowserScreen(
     val downloadFailedMsg = stringResource(R.string.browser_download_failed)
     val externalNoAppMsg = stringResource(R.string.browser_external_no_app)
     val shareChooserTitle = stringResource(R.string.browser_share_chooser)
+    val fileChooserTitle = stringResource(R.string.browser_file_chooser_title)
+    val fileChooserErrorMsg = stringResource(R.string.browser_file_chooser_error)
     val linkCopiedMsg = stringResource(R.string.browser_link_copied)
     val readerEnabledMsg = stringResource(R.string.browser_reader_mode_enabled)
     val incognitoWipedMsg = stringResource(R.string.browser_incognito_wiped)
@@ -295,24 +431,17 @@ fun BrowserScreen(
         WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
     }
 
-    // File chooser callback ref + ActivityResult launchers (zero storage permissions needed)
+    // File chooser callback ref + ActivityResult launcher (zero storage permissions needed)
     val pendingFileUpload = remember { PendingFileUploadRef() }
 
-    val singleFileLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        val cb = pendingFileUpload.callback
-        pendingFileUpload.callback = null
-        cb?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
+    val fileChooserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = pendingFileUpload.take() ?: return@rememberLauncherForActivityResult
+        val uris = extractFileChooserUris(result.resultCode, result.data)
+        runCatching { callback.onReceiveValue(uris) }
     }
-
-    val multiFileLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetMultipleContents()
-    ) { uris: List<Uri> ->
-        val cb = pendingFileUpload.callback
-        pendingFileUpload.callback = null
-        cb?.onReceiveValue(if (uris.isNotEmpty()) uris.toTypedArray() else null)
-    }
+    val currentFileChooserLauncher by rememberUpdatedState(fileChooserLauncher)
 
     // Pool of live WebViews keyed by tabId
     val webViewPool = remember { mutableStateMapOf<String, TabWebViewHolder>() }
@@ -430,6 +559,7 @@ fun BrowserScreen(
                 saveFormData = !holder.isIncognito
                 cacheMode = if (holder.isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
                 allowFileAccess = true
+                allowContentAccess = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 setSupportMultipleWindows(true)
                 javaScriptCanOpenWindowsAutomatically = true
@@ -630,7 +760,7 @@ fun BrowserScreen(
                 saveFormData = !isIncognito
                 cacheMode = if (isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
                 allowFileAccess = true
-                allowContentAccess = false
+                allowContentAccess = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 setSupportMultipleWindows(true)
                 javaScriptCanOpenWindowsAutomatically = true
@@ -834,34 +964,39 @@ fun BrowserScreen(
                 fileChooserParams: FileChooserParams?
             ): Boolean {
                 if (filePathCallback == null) return false
-                pendingFileUpload.callback?.onReceiveValue(null)
-                pendingFileUpload.callback = filePathCallback
 
-                val accepted = fileChooserParams?.acceptTypes
-                    ?.map { it.trim() }
-                    ?.filter { it.isNotEmpty() }
-                    .orEmpty()
-                val mimeType = if (accepted.size == 1 && accepted.first().contains('/')) {
-                    accepted.first()
-                } else {
-                    "*/*"
-                }
-                val allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                // Cancel and clear any previously pending callback before storing the new one
+                pendingFileUpload.replace(filePathCallback)
 
-                val launched = runCatching {
+                val allowMultiple =
+                    fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                val chooserIntent = buildFileChooserIntent(fileChooserParams, allowMultiple)
+
+                try {
                     currentExternalLaunchCallback()
-                    if (allowMultiple) {
-                        multiFileLauncher.launch(mimeType)
-                    } else {
-                        singleFileLauncher.launch(mimeType)
+                    currentFileChooserLauncher.launch(chooserIntent)
+                } catch (_: ActivityNotFoundException) {
+                    val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
                     }
-                }.isSuccess
-
-                if (!launched) {
-                    pendingFileUpload.callback = null
-                    filePathCallback.onReceiveValue(null)
+                    try {
+                        currentExternalLaunchCallback()
+                        currentFileChooserLauncher.launch(
+                            Intent.createChooser(fallbackIntent, fileChooserTitle)
+                        )
+                    } catch (_: Exception) {
+                        pendingFileUpload.cancelPending()
+                        Toast.makeText(context, fileChooserErrorMsg, Toast.LENGTH_SHORT).show()
+                        return true
+                    }
+                } catch (_: Exception) {
+                    pendingFileUpload.cancelPending()
+                    Toast.makeText(context, fileChooserErrorMsg, Toast.LENGTH_SHORT).show()
+                    return true
                 }
-                return launched
+                return true
             }
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
@@ -955,8 +1090,7 @@ fun BrowserScreen(
     // Destroy all pooled WebViews and clean up callbacks on dispose
     DisposableEffect(Unit) {
         onDispose {
-            pendingFileUpload.callback?.onReceiveValue(null)
-            pendingFileUpload.callback = null
+            pendingFileUpload.cancelPending()
             if (customView != null) {
                 exitFullscreenVideo()
             }
