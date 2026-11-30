@@ -1,0 +1,6 @@
+{
+  "name": "CloakWeb",
+  "description": "Приватный Android-браузер с генератором профилей устройств и 7-уровневой маскировкой цифрового отпечатка (Navigator, Client Hints, Screen, Timezone, WebGL, Canvas, ClientRects).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

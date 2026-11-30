@@ -1,0 +1,73 @@
+<resources>
+    <string name="app_name">CloakWeb</string>
+
+    <!-- Navigation -->
+    <string name="nav_profiles">Профили</string>
+    <string name="nav_browser">Браузер</string>
+    <string name="nav_masking">Слои и JS</string>
+
+    <!-- Profiles Screen -->
+    <string name="profiles_title">Маскировка сессий</string>
+    <string name="profiles_subtitle">8-уровневая подмена отпечатка и защита WebRTC</string>
+    <string name="profiles_region_header">Регион генерации</string>
+    <string name="profiles_random_region">Случайная</string>
+    <string name="profiles_generate_action">Новый профиль</string>
+    <string name="profiles_open_browser">Открыть браузер</string>
+    <string name="profiles_run_self_test">Тест отпечатка</string>
+    <string name="profiles_active_sessions">Сохранённые сессии</string>
+    <string name="profiles_active_badge">АКТИВЕН</string>
+    <string name="profiles_layers_active_format">%1$d / 8 слоёв</string>
+    <string name="profiles_delete_cd">Удалить профиль</string>
+    <string name="profiles_clone_cd">Обновить профиль</string>
+    <string name="profiles_empty_title">Нет профилей</string>
+    <string name="profiles_empty_subtitle">Сгенерируйте профиль Android для защищённой сессии</string>
+
+    <!-- Browser Screen -->
+    <string name="browser_url_placeholder">Введите HTTPS-адрес или домен…</string>
+    <string name="browser_back_cd">Назад</string>
+    <string name="browser_forward_cd">Вперёд</string>
+    <string name="browser_reload_cd">Обновить страницу</string>
+    <string name="browser_wipe_cd">Очистить cookies и кеш сессии</string>
+    <string name="browser_info_cd">Сводка активного профиля</string>
+    <string name="browser_shortcut_selftest">Self-Test</string>
+    <string name="browser_shortcut_browserleaks">BrowserLeaks</string>
+    <string name="browser_shortcut_amiunique">AmIUnique</string>
+    <string name="browser_shortcut_ip">WebRTC Leak</string>
+    <string name="browser_session_wiped">Cookies, кеш и локальное хранилище очищены</string>
+    <string name="browser_blocked_scheme">Разрешены только безопасные адреса HTTPS/HTTP</string>
+    <string name="browser_injection_doc_start">Document-Start JS • Debug OFF</string>
+    <string name="browser_injection_fallback">Page-Start JS • Debug OFF</string>
+
+    <!-- Masking Layers & Script Screen -->
+    <string name="masking_title">Слои маскировки</string>
+    <string name="masking_subtitle">Управляйте каждым вектором applyDeepMasking</string>
+    <string name="masking_layer_navigator">1. Navigator и локаль</string>
+    <string name="masking_layer_navigator_desc">User-Agent, platform, CPU cores, RAM, языки, touchPoints, webdriver=false</string>
+    <string name="masking_layer_client_hints">2. User-Agent Client Hints</string>
+    <string name="masking_layer_client_hints_desc">brands, mobile, platform и getHighEntropyValues для Chrome 110+</string>
+    <string name="masking_layer_screen">3. Экран и DPR</string>
+    <string name="masking_layer_screen_desc">screen.width/height, availWidth/Height, colorDepth 24, devicePixelRatio</string>
+    <string name="masking_layer_timezone">4. Часовой пояс (Intl + Date)</string>
+    <string name="masking_layer_timezone_desc">Intl.DateTimeFormat timeZone и Date.prototype.getTimezoneOffset()</string>
+    <string name="masking_layer_webgl">5. WebGL (GPU)</string>
+    <string name="masking_layer_webgl_desc">Подмена UNMASKED_VENDOR_WEBGL (37445) и RENDERER (37446)</string>
+    <string name="masking_layer_canvas">6. Canvas шум</string>
+    <string name="masking_layer_canvas_desc">Микро-примесь альфа-канала при вызове HTMLCanvasElement.toDataURL</string>
+    <string name="masking_layer_rects">7. ClientRects микро-сдвиг</string>
+    <string name="masking_layer_rects_desc">Субпиксельный сдвиг координат Element.prototype.getClientRects</string>
+    <string name="masking_layer_webrtc">8. WebRTC защита от утечки IP</string>
+    <string name="masking_layer_webrtc_desc">Перехват RTCPeerConnection ICE-кандидатов, очистка SDP и WebView Debug=false</string>
+    <string name="masking_noise_canvas_label">Интенсивность Canvas-шума</string>
+    <string name="masking_noise_rects_label">Сдвиг ClientRects (px)</string>
+    <string name="masking_script_header">Скрипт applyDeepMasking(profile)</string>
+    <string name="masking_copy_js">Копировать JS</string>
+    <string name="masking_copy_json">Копировать JSON</string>
+    <string name="masking_copied_js">Скрипт applyDeepMasking скопирован</string>
+    <string name="masking_copied_json">JSON профиля скопирован</string>
+    <string name="masking_reroll_noise">Обновить шум</string>
+
+    <!-- Sheet & Details -->
+    <string name="sheet_profile_details">Паспорт текущей сессии</string>
+    <string name="sheet_close">Закрыть</string>
+    <string name="sheet_regenerate">Сгенерировать заново</string>
+</resources>
