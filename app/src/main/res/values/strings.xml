@@ -266,4 +266,6 @@
     <string name="ai_sheet_error_403_desc">Gemini API заблокирован для вашего текущего региона. Включите VPN или укажите свой прокси-адрес в поле Custom Base URL в Настройках.</string>
     <string name="ai_sheet_error_invalid_key">Неверный Gemini API Key. Проверьте ключ в Настройках.</string>
     <string name="ai_sheet_empty_page_text">На странице не найден текст для анализа.</string>
+    <string name="masking_title">Лаборатория маскировки</string>
+    <string name="masking_script_header">Скрипт подмены отпечатков</string>
 </resources>
