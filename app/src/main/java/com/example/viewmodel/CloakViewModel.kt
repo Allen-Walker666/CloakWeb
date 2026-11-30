@@ -4,23 +4,31 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AiModelOption
 import com.example.data.AndroidProfileGenerator
+import com.example.data.AppAccentColor
+import com.example.data.AppLockCrypto
+import com.example.data.AppThemeMode
+import com.example.data.BackupManager
+import com.example.data.BookmarkItem
+import com.example.data.BrowserSettings
+import com.example.data.BrowserTab
 import com.example.data.DeviceProfile
+import com.example.data.GeminiApiClient
+import com.example.data.HistoryEntry
+import com.example.data.IpGeoService
 import com.example.data.MaskingLayers
 import com.example.data.NoiseSpec
 import com.example.data.ProfileStore
+import com.example.data.ProxyHelper
+import com.example.data.SearchEngine
+import com.example.data.UiScaleMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
-
-enum class AppDestination {
-    PROFILES,
-    BROWSER,
-    MASKING
-}
 
 enum class MaskingLayerType {
     NAVIGATOR,
@@ -37,22 +45,35 @@ data class CloakUiState(
     val profiles: List<DeviceProfile> = emptyList(),
     val activeProfileId: String = "",
     val selectedCountryCode: String? = "DE",
-    val currentDestination: AppDestination = AppDestination.PROFILES,
-    val isSelfTestMode: Boolean = true,
-    val browserUrl: String = SELF_TEST_URL,
-    val addressBarText: String = SELF_TEST_URL,
-    val isLoadingPage: Boolean = false,
-    val loadProgress: Int = 0,
-    val canGoBack: Boolean = false,
-    val canGoForward: Boolean = false,
+    val settings: BrowserSettings = BrowserSettings(),
+    val tabs: List<BrowserTab> = listOf(BrowserTab()),
+    val activeTabId: String = "",
+    val bookmarks: List<BookmarkItem> = emptyList(),
+    val history: List<HistoryEntry> = emptyList(),
     val documentStartSupported: Boolean = false,
-    val browserActionNonce: Long = 0L,
+    val proxyOverrideSupported: Boolean = ProxyHelper.isSupported(),
+    val isDetectingIp: Boolean = false,
+    val isAppLocked: Boolean = false,
     val sessionWipeNonce: Long = 0L,
+    val incognitoCleanupNonce: Long = 0L,
+    val profileSyncNonce: Long = 0L,
     val showProfileSheet: Boolean = false,
+    val showTabsSheet: Boolean = false,
+    val showHistorySheet: Boolean = false,
     val snackbarMessage: String? = null
 ) {
     val activeProfile: DeviceProfile?
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
+
+    val activeTab: BrowserTab
+        get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
+
+    val isCurrentUrlBookmarked: Boolean
+        get() {
+            val url = activeTab.url
+            if (url.isBlank() || activeTab.isStartPage || activeTab.isSelfTest) return false
+            return bookmarks.any { it.url.equals(url, ignoreCase = true) }
+        }
 
     companion object {
         const val SELF_TEST_URL = "https://cloakweb.local/fingerprint-test"
@@ -63,69 +84,425 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
 
     private val profileStore = ProfileStore(application.applicationContext)
 
-    private val _uiState = MutableStateFlow(CloakUiState())
+    private val initialTab = BrowserTab()
+    private val _uiState = MutableStateFlow(
+        CloakUiState(
+            tabs = listOf(initialTab),
+            activeTabId = initialTab.id
+        )
+    )
     val uiState: StateFlow<CloakUiState> = _uiState.asStateFlow()
 
     init {
         viewModelScope.launch {
-            val (savedProfiles, savedActiveId) = profileStore.loadState()
-            if (savedProfiles.isNotEmpty()) {
-                val validActiveId = savedActiveId?.takeIf { id -> savedProfiles.any { it.id == id } }
-                    ?: savedProfiles.first().id
+            val persisted = profileStore.loadState()
+            val bookmarks = if (persisted.hasSavedBookmarks) {
+                persisted.bookmarks
+            } else {
+                BookmarkItem.defaultBookmarks().also { profileStore.saveBookmarks(it) }
+            }
+
+            val shouldLockOnStart = persisted.settings.appLockEnabled &&
+                persisted.settings.appLockPinHash.isNotBlank() &&
+                persisted.settings.appLockPinSalt.isNotBlank()
+
+            if (persisted.profiles.isNotEmpty()) {
+                val validActiveId = persisted.activeProfileId
+                    ?.takeIf { id -> persisted.profiles.any { it.id == id } }
+                    ?: persisted.profiles.first().id
+                val active = persisted.profiles.first { it.id == validActiveId }
+                ProxyHelper.applyProfileProxy(active.proxyAddress)
                 _uiState.update {
                     it.copy(
-                        profiles = savedProfiles,
-                        activeProfileId = validActiveId
+                        profiles = persisted.profiles,
+                        activeProfileId = validActiveId,
+                        settings = persisted.settings,
+                        bookmarks = bookmarks,
+                        history = persisted.history,
+                        isAppLocked = shouldLockOnStart
                     )
                 }
             } else {
-                val initialDe = AndroidProfileGenerator.generate("DE")
-                val initialUs = AndroidProfileGenerator.generate("US")
-                val initialJp = AndroidProfileGenerator.generate("JP")
-                val initialList = listOf(initialDe, initialUs, initialJp)
+                val webRtcDefault = persisted.settings.defaultWebRtcProtection
+                val initialDe = AndroidProfileGenerator.generate("DE").let {
+                    it.copy(layers = it.layers.copy(webRtcProtection = webRtcDefault))
+                }
+                val initialUs = AndroidProfileGenerator.generate("US").let {
+                    it.copy(layers = it.layers.copy(webRtcProtection = webRtcDefault))
+                }
+                val initialGb = AndroidProfileGenerator.generate("GB").let {
+                    it.copy(layers = it.layers.copy(webRtcProtection = webRtcDefault))
+                }
+                val initialList = listOf(initialDe, initialUs, initialGb)
+                ProxyHelper.applyProfileProxy(initialDe.proxyAddress)
                 _uiState.update {
                     it.copy(
                         profiles = initialList,
-                        activeProfileId = initialDe.id
+                        activeProfileId = initialDe.id,
+                        settings = persisted.settings,
+                        bookmarks = bookmarks,
+                        history = persisted.history,
+                        isAppLocked = shouldLockOnStart
                     )
                 }
-                profileStore.saveState(initialList, initialDe.id)
+                profileStore.saveProfiles(initialList, initialDe.id)
+            }
+
+            if (persisted.settings.autoDetectCountryOnLaunch) {
+                detectAndSyncActiveProfileWithIp()
             }
         }
     }
 
-    fun selectDestination(destination: AppDestination) {
-        _uiState.update { it.copy(currentDestination = destination) }
+    // ---- Tab Management ----
+
+    fun createNewTab(
+        initialUrl: String? = null,
+        selectImmediately: Boolean = true,
+        isIncognito: Boolean = false
+    ) {
+        val newTab = if (initialUrl.isNullOrBlank()) {
+            BrowserTab(isStartPage = true, isIncognito = isIncognito)
+        } else {
+            BrowserTab(
+                url = initialUrl,
+                title = initialUrl,
+                isStartPage = false,
+                isSelfTest = false,
+                isIncognito = isIncognito,
+                reloadNonce = 1L
+            )
+        }
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs + newTab,
+                activeTabId = if (selectImmediately) newTab.id else state.activeTabId,
+                showTabsSheet = false
+            )
+        }
     }
+
+    fun selectTab(tabId: String) {
+        if (_uiState.value.tabs.none { it.id == tabId }) return
+        _uiState.update {
+            it.copy(
+                activeTabId = tabId,
+                showTabsSheet = false
+            )
+        }
+    }
+
+    fun switchAdjacentTab(delta: Int) {
+        val state = _uiState.value
+        if (state.tabs.size <= 1) return
+        val currentIdx = state.tabs.indexOfFirst { it.id == state.activeTabId }.coerceAtLeast(0)
+        val nextIdx = (currentIdx + delta).mod(state.tabs.size)
+        val nextTab = state.tabs[nextIdx]
+        _uiState.update { it.copy(activeTabId = nextTab.id) }
+    }
+
+    fun closeTab(tabId: String) {
+        _uiState.update { state ->
+            val closing = state.tabs.firstOrNull { it.id == tabId }
+            val wasIncognito = closing?.isIncognito == true
+            val nextCleanupNonce = if (wasIncognito) state.incognitoCleanupNonce + 1L else state.incognitoCleanupNonce
+            val remaining = state.tabs.filterNot { it.id == tabId }
+            if (remaining.isEmpty()) {
+                val fresh = BrowserTab(isStartPage = true)
+                state.copy(
+                    tabs = listOf(fresh),
+                    activeTabId = fresh.id,
+                    incognitoCleanupNonce = nextCleanupNonce
+                )
+            } else {
+                val nextActive = if (state.activeTabId == tabId) {
+                    remaining.last().id
+                } else {
+                    state.activeTabId
+                }
+                state.copy(
+                    tabs = remaining,
+                    activeTabId = nextActive,
+                    incognitoCleanupNonce = nextCleanupNonce
+                )
+            }
+        }
+    }
+
+    fun closeAllTabs() {
+        val fresh = BrowserTab(isStartPage = true)
+        _uiState.update { state ->
+            val hadIncognito = state.tabs.any { it.isIncognito }
+            state.copy(
+                tabs = listOf(fresh),
+                activeTabId = fresh.id,
+                showTabsSheet = false,
+                incognitoCleanupNonce = if (hadIncognito) state.incognitoCleanupNonce + 1L else state.incognitoCleanupNonce
+            )
+        }
+    }
+
+    fun openStartPageInActiveTab() {
+        updateActiveTab {
+            it.copy(
+                isStartPage = true,
+                isSelfTest = false,
+                url = "",
+                title = "",
+                isLoading = false,
+                progress = 0,
+                canGoBack = false,
+                canGoForward = false
+            )
+        }
+    }
+
+    fun openSelfTestInActiveTab() {
+        updateActiveTab {
+            it.copy(
+                isStartPage = false,
+                isSelfTest = true,
+                url = CloakUiState.SELF_TEST_URL,
+                title = "Тест отпечатка",
+                reloadNonce = it.reloadNonce + 1L
+            )
+        }
+    }
+
+    fun navigateActiveTab(rawInput: String) {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return
+
+        if (trimmed.equals(CloakUiState.SELF_TEST_URL, ignoreCase = true)) {
+            openSelfTestInActiveTab()
+            return
+        }
+
+        val resolved = normalizeOrSearchUrl(trimmed, _uiState.value.settings.searchEngine)
+        if (resolved == null) {
+            _uiState.update {
+                it.copy(snackbarMessage = "Небезопасная схема ссылки заблокирована")
+            }
+            return
+        }
+
+        updateActiveTab {
+            it.copy(
+                isStartPage = false,
+                isSelfTest = false,
+                url = resolved,
+                title = it.title.ifBlank { resolved },
+                reloadNonce = it.reloadNonce + 1L
+            )
+        }
+    }
+
+    fun requestReloadActiveTab() {
+        updateActiveTab { tab ->
+            if (tab.isStartPage) tab else tab.copy(reloadNonce = tab.reloadNonce + 1L)
+        }
+    }
+
+    fun onTabNavigationUpdate(
+        tabId: String,
+        url: String?,
+        title: String?,
+        isLoading: Boolean,
+        progress: Int,
+        canGoBack: Boolean,
+        canGoForward: Boolean
+    ) {
+        _uiState.update { state ->
+            val updatedTabs = state.tabs.map { tab ->
+                if (tab.id != tabId) {
+                    tab
+                } else if (tab.isStartPage) {
+                    tab
+                } else {
+                    val effectiveUrl = when {
+                        tab.isSelfTest -> CloakUiState.SELF_TEST_URL
+                        !url.isNullOrBlank() -> url
+                        else -> tab.url
+                    }
+                    val effectiveTitle = when {
+                        !title.isNullOrBlank() && title != "about:blank" -> title
+                        tab.title.isNotBlank() -> tab.title
+                        else -> effectiveUrl
+                    }
+                    tab.copy(
+                        url = effectiveUrl,
+                        title = effectiveTitle,
+                        isLoading = isLoading,
+                        progress = progress,
+                        canGoBack = canGoBack,
+                        canGoForward = canGoForward
+                    )
+                }
+            }
+            state.copy(tabs = updatedTabs)
+        }
+    }
+
+    // ---- History & Bookmarks ----
+
+    fun recordHistoryVisit(tabId: String, url: String?, title: String?) {
+        val tab = _uiState.value.tabs.firstOrNull { it.id == tabId }
+        if (tab?.isIncognito == true) return
+        if (url.isNullOrBlank()) return
+        if (url == CloakUiState.SELF_TEST_URL || url.startsWith("about:")) return
+        val scheme = Uri.parse(url).scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") return
+
+        val cleanTitle = title?.takeIf { it.isNotBlank() && it != "about:blank" }
+            ?: Uri.parse(url).host
+            ?: url
+
+        _uiState.update { state ->
+            val existingFirst = state.history.firstOrNull()
+            val updated = if (existingFirst != null && existingFirst.url == url) {
+                listOf(existingFirst.copy(title = cleanTitle, visitedAtMillis = System.currentTimeMillis())) +
+                    state.history.drop(1)
+            } else {
+                val filtered = state.history.filterNot { it.url == url && (System.currentTimeMillis() - it.visitedAtMillis) < 15_000L }
+                (listOf(HistoryEntry(title = cleanTitle, url = url)) + filtered).take(400)
+            }
+            state.copy(history = updated)
+        }
+        persistHistory()
+    }
+
+    fun deleteHistoryEntry(entryId: String) {
+        _uiState.update { state ->
+            state.copy(history = state.history.filterNot { it.id == entryId })
+        }
+        persistHistory()
+    }
+
+    fun clearAllHistory() {
+        _uiState.update {
+            it.copy(
+                history = emptyList(),
+                snackbarMessage = "История посещений очищена"
+            )
+        }
+        persistHistory()
+    }
+
+    fun toggleBookmarkForActiveTab() {
+        val tab = _uiState.value.activeTab
+        if (tab.isStartPage || tab.isSelfTest || tab.url.isBlank()) return
+        val existing = _uiState.value.bookmarks.firstOrNull { it.url.equals(tab.url, ignoreCase = true) }
+        if (existing != null) {
+            _uiState.update { state ->
+                state.copy(
+                    bookmarks = state.bookmarks.filterNot { it.id == existing.id },
+                    snackbarMessage = "Удалено из закладок"
+                )
+            }
+        } else {
+            val label = tab.title.takeIf { it.isNotBlank() }
+                ?: Uri.parse(tab.url).host
+                ?: tab.url
+            val item = BookmarkItem(title = label.take(40), url = tab.url)
+            _uiState.update { state ->
+                state.copy(
+                    bookmarks = listOf(item) + state.bookmarks,
+                    snackbarMessage = "Добавлено в закладки"
+                )
+            }
+        }
+        persistBookmarks()
+    }
+
+    fun addBookmark(title: String, rawUrl: String): Boolean {
+        val normalizedUrl = normalizeDirectUrl(rawUrl) ?: return false
+        val cleanTitle = title.trim().ifBlank {
+            Uri.parse(normalizedUrl).host ?: normalizedUrl
+        }.take(48)
+        val item = BookmarkItem(title = cleanTitle, url = normalizedUrl)
+        _uiState.update { state ->
+            state.copy(
+                bookmarks = listOf(item) + state.bookmarks,
+                snackbarMessage = "Добавлено в закладки"
+            )
+        }
+        persistBookmarks()
+        return true
+    }
+
+    fun updateBookmark(bookmarkId: String, title: String, rawUrl: String): Boolean {
+        val normalizedUrl = normalizeDirectUrl(rawUrl) ?: return false
+        val cleanTitle = title.trim().ifBlank {
+            Uri.parse(normalizedUrl).host ?: normalizedUrl
+        }.take(48)
+        _uiState.update { state ->
+            state.copy(
+                bookmarks = state.bookmarks.map {
+                    if (it.id == bookmarkId) it.copy(title = cleanTitle, url = normalizedUrl) else it
+                },
+                snackbarMessage = "Закладка обновлена"
+            )
+        }
+        persistBookmarks()
+        return true
+    }
+
+    fun removeBookmark(bookmarkId: String) {
+        _uiState.update { state ->
+            state.copy(
+                bookmarks = state.bookmarks.filterNot { it.id == bookmarkId },
+                snackbarMessage = "Удалено из закладок"
+            )
+        }
+        persistBookmarks()
+    }
+
+    // ---- Profiles & Proxy ----
 
     fun selectCountryFilter(countryCode: String?) {
         _uiState.update { it.copy(selectedCountryCode = countryCode) }
     }
 
     fun generateAndActivateProfile(countryCode: String? = _uiState.value.selectedCountryCode) {
-        val newProfile = AndroidProfileGenerator.generate(countryCode)
+        val currentSettings = _uiState.value.settings
+        val generated = AndroidProfileGenerator.generate(countryCode)
+        val newProfile = generated.copy(
+            layers = generated.layers.copy(webRtcProtection = currentSettings.defaultWebRtcProtection)
+        )
+        ProxyHelper.applyProfileProxy(newProfile.proxyAddress)
         _uiState.update { state ->
             val updated = listOf(newProfile) + state.profiles.take(19)
             state.copy(
                 profiles = updated,
                 activeProfileId = newProfile.id,
-                browserActionNonce = state.browserActionNonce + 1L,
+                profileSyncNonce = state.profileSyncNonce + 1L,
+                sessionWipeNonce = if (state.settings.autoWipeOnProfileSwitch) {
+                    state.sessionWipeNonce + 1L
+                } else {
+                    state.sessionWipeNonce
+                },
                 snackbarMessage = "Создан профиль: ${newProfile.locale.flag} ${newProfile.label} (${newProfile.locale.countryCode})"
             )
         }
-        persistCurrentState()
+        persistProfiles()
     }
 
     fun activateProfile(profileId: String) {
         val target = _uiState.value.profiles.firstOrNull { it.id == profileId } ?: return
+        ProxyHelper.applyProfileProxy(target.proxyAddress)
         _uiState.update { state ->
             state.copy(
                 activeProfileId = target.id,
-                browserActionNonce = state.browserActionNonce + 1L,
-                snackbarMessage = "Активна сессия: ${target.locale.flag} ${target.label}"
+                profileSyncNonce = state.profileSyncNonce + 1L,
+                sessionWipeNonce = if (state.settings.autoWipeOnProfileSwitch) {
+                    state.sessionWipeNonce + 1L
+                } else {
+                    state.sessionWipeNonce
+                },
+                snackbarMessage = "Активен профиль: ${target.locale.flag} ${target.label}"
             )
         }
-        persistCurrentState()
+        persistProfiles()
     }
 
     fun regenerateProfile(profileId: String) {
@@ -133,22 +510,48 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         val regenerated = AndroidProfileGenerator.generate(
             countryCode = existing.locale.countryCode,
             existingId = existing.id
-        ).copy(layers = existing.layers)
+        ).copy(
+            layers = existing.layers,
+            proxyAddress = existing.proxyAddress
+        )
         _uiState.update { state ->
             val updated = state.profiles.map { if (it.id == profileId) regenerated else it }
             state.copy(
                 profiles = updated,
-                browserActionNonce = state.browserActionNonce + 1L,
-                snackbarMessage = "Отпечаток обновлён: ${regenerated.label} • Chrome ${regenerated.chromeMajor}"
+                profileSyncNonce = state.profileSyncNonce + 1L,
+                snackbarMessage = "Профиль обновлён: ${regenerated.label}"
             )
         }
-        persistCurrentState()
+        persistProfiles()
+    }
+
+    fun updateProfileProxy(profileId: String, rawProxy: String): Boolean {
+        val validated = ProxyHelper.validateHostPort(rawProxy) ?: return false
+        _uiState.update { state ->
+            val updated = state.profiles.map {
+                if (it.id == profileId) it.copy(proxyAddress = validated) else it
+            }
+            state.copy(
+                profiles = updated,
+                profileSyncNonce = state.profileSyncNonce + 1L,
+                snackbarMessage = if (validated.isEmpty()) {
+                    "Прокси сброшен (используется системный VPN)"
+                } else {
+                    "HTTP-прокси установлен: $validated"
+                }
+            )
+        }
+        if (profileId == _uiState.value.activeProfileId) {
+            ProxyHelper.applyProfileProxy(validated)
+        }
+        persistProfiles()
+        return true
     }
 
     fun deleteProfile(profileId: String) {
         val current = _uiState.value.profiles
         if (current.size <= 1) {
-            _uiState.update { it.copy(snackbarMessage = "Должен оставаться минимум один активный профиль") }
+            _uiState.update { it.copy(snackbarMessage = "Должен оставаться минимум один профиль") }
             return
         }
         val remaining = current.filterNot { it.id == profileId }
@@ -157,15 +560,54 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             _uiState.value.activeProfileId
         }
+        val nextActive = remaining.first { it.id == nextActiveId }
+        ProxyHelper.applyProfileProxy(nextActive.proxyAddress)
         _uiState.update { state ->
             state.copy(
                 profiles = remaining,
                 activeProfileId = nextActiveId,
-                browserActionNonce = state.browserActionNonce + 1L
+                profileSyncNonce = state.profileSyncNonce + 1L
             )
         }
-        persistCurrentState()
+        persistProfiles()
     }
+
+    fun detectAndSyncActiveProfileWithIp() {
+        if (_uiState.value.isDetectingIp) return
+        _uiState.update { it.copy(isDetectingIp = true) }
+        viewModelScope.launch {
+            val result = IpGeoService.fetchCurrentGeo()
+            result.onSuccess { geo ->
+                val currentActive = _uiState.value.activeProfile
+                val synced = AndroidProfileGenerator.generateForGeo(geo, currentActive)
+                _uiState.update { state ->
+                    val updatedList = if (currentActive != null) {
+                        state.profiles.map { if (it.id == currentActive.id) synced else it }
+                    } else {
+                        listOf(synced) + state.profiles
+                    }
+                    state.copy(
+                        profiles = updatedList,
+                        activeProfileId = synced.id,
+                        selectedCountryCode = synced.locale.countryCode,
+                        isDetectingIp = false,
+                        profileSyncNonce = state.profileSyncNonce + 1L,
+                        snackbarMessage = "Профиль синхронизирован: ${synced.locale.flag} ${synced.locale.countryName} (${geo.ip}) • ${synced.locale.timezone}"
+                    )
+                }
+                persistProfiles()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isDetectingIp = false,
+                        snackbarMessage = "Ошибка определения IP: ${err.message ?: "нет сети"}"
+                    )
+                }
+            }
+        }
+    }
+
+    // ---- Anti-Detect Layers ----
 
     fun toggleLayer(layer: MaskingLayerType, enabled: Boolean) {
         updateActiveProfile { profile ->
@@ -206,58 +648,209 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(snackbarMessage = "Шум Canvas и ClientRects обновлён") }
     }
 
-    fun openBrowser(runSelfTest: Boolean = false) {
-        _uiState.update { state ->
-            if (runSelfTest) {
-                state.copy(
-                    currentDestination = AppDestination.BROWSER,
-                    isSelfTestMode = true,
-                    browserUrl = CloakUiState.SELF_TEST_URL,
-                    addressBarText = CloakUiState.SELF_TEST_URL,
-                    browserActionNonce = state.browserActionNonce + 1L
-                )
-            } else {
-                state.copy(currentDestination = AppDestination.BROWSER)
-            }
-        }
+    // ---- Appearance & Browser Settings ----
+
+    fun setThemeMode(mode: AppThemeMode) {
+        updateSettings { it.copy(themeMode = mode) }
     }
 
-    fun updateAddressBarText(text: String) {
-        _uiState.update { it.copy(addressBarText = text) }
+    fun setAccentColor(accent: AppAccentColor) {
+        updateSettings { it.copy(accentColor = accent) }
     }
 
-    fun navigateToInput(rawInput: String) {
-        val trimmed = rawInput.trim()
-        if (trimmed.isEmpty()) return
+    fun setUiScale(scale: UiScaleMode) {
+        updateSettings { it.copy(uiScale = scale) }
+    }
 
-        if (trimmed.equals(CloakUiState.SELF_TEST_URL, ignoreCase = true) ||
-            trimmed.equals("self-test", ignoreCase = true)
-        ) {
-            openBrowser(runSelfTest = true)
-            return
-        }
+    fun setAddressBarAtBottom(atBottom: Boolean) {
+        updateSettings { it.copy(addressBarAtBottom = atBottom) }
+    }
 
-        val normalized = normalizeAndValidateUrl(trimmed)
-        if (normalized == null) {
-            _uiState.update {
-                it.copy(snackbarMessage = "Разрешены только безопасные адреса HTTPS/HTTP")
+    fun setForceDarkWebPages(enabled: Boolean) {
+        updateSettings { it.copy(forceDarkWebPages = enabled) }
+        _uiState.update { it.copy(profileSyncNonce = it.profileSyncNonce + 1L) }
+    }
+
+    fun setHideInRecents(enabled: Boolean) {
+        updateSettings { it.copy(hideInRecents = enabled) }
+    }
+
+    fun setAutoDetectCountryOnLaunch(enabled: Boolean) {
+        updateSettings { it.copy(autoDetectCountryOnLaunch = enabled) }
+    }
+
+    // ---- AI Assistant Settings ----
+
+    fun setAiEnabled(enabled: Boolean) {
+        updateSettings { it.copy(aiEnabled = enabled) }
+    }
+
+    fun setGeminiApiKey(key: String) {
+        updateSettings { it.copy(geminiApiKey = key.trim()) }
+    }
+
+    fun setAiModel(modelId: String) {
+        updateSettings { it.copy(aiModel = AiModelOption.fromId(modelId).id) }
+    }
+
+    fun setAiBaseUrl(rawUrl: String): Boolean {
+        val normalized = GeminiApiClient.normalizeBaseUrl(rawUrl) ?: return false
+        updateSettings { it.copy(aiBaseUrl = normalized) }
+        return true
+    }
+
+    // ---- Backup Export & Import ----
+
+    fun buildBackupJson(): String {
+        val snapshot = _uiState.value
+        return BackupManager.buildBackupJson(
+            profiles = snapshot.profiles,
+            activeProfileId = snapshot.activeProfileId,
+            bookmarks = snapshot.bookmarks,
+            settings = snapshot.settings
+        )
+    }
+
+    fun importBackupJson(rawJson: String): Boolean {
+        val current = _uiState.value
+        val parsed = BackupManager.parseBackupJson(rawJson, current.settings)
+        return parsed.fold(
+            onSuccess = { backup ->
+                val nextProfiles = if (backup.profiles.isNotEmpty()) backup.profiles else current.profiles
+                val nextActiveId = backup.activeProfileId
+                    ?.takeIf { id -> nextProfiles.any { it.id == id } }
+                    ?: nextProfiles.firstOrNull()?.id
+                    ?: current.activeProfileId
+                val nextBookmarks = if (backup.bookmarks.isNotEmpty()) backup.bookmarks else current.bookmarks
+                val activeProfile = nextProfiles.firstOrNull { it.id == nextActiveId }
+                if (activeProfile != null) {
+                    ProxyHelper.applyProfileProxy(activeProfile.proxyAddress)
+                }
+
+                _uiState.update { state ->
+                    state.copy(
+                        profiles = nextProfiles,
+                        activeProfileId = nextActiveId,
+                        bookmarks = nextBookmarks,
+                        settings = backup.settings,
+                        profileSyncNonce = state.profileSyncNonce + 1L,
+                        snackbarMessage = "Резервная копия импортирована (профилей: ${nextProfiles.size}, закладок: ${nextBookmarks.size})"
+                    )
+                }
+                viewModelScope.launch {
+                    profileStore.saveSettings(backup.settings)
+                    if (nextProfiles.isNotEmpty() && nextActiveId.isNotBlank()) {
+                        profileStore.saveProfiles(nextProfiles, nextActiveId)
+                    }
+                    profileStore.saveBookmarks(nextBookmarks)
+                }
+                true
+            },
+            onFailure = { err ->
+                _uiState.update {
+                    it.copy(snackbarMessage = "Ошибка импорта: ${err.message ?: "некорректный JSON"}")
+                }
+                false
             }
-            return
-        }
+        )
+    }
 
-        _uiState.update { state ->
-            state.copy(
-                currentDestination = AppDestination.BROWSER,
-                isSelfTestMode = false,
-                browserUrl = normalized,
-                addressBarText = normalized,
-                browserActionNonce = state.browserActionNonce + 1L
+    fun enableAppLockWithPin(pin: String): Boolean {
+        if (pin.length != 4 || pin.any { !it.isDigit() }) return false
+        val salt = AppLockCrypto.generateSalt()
+        val hash = AppLockCrypto.hashPin(pin, salt)
+        updateSettings {
+            it.copy(
+                appLockEnabled = true,
+                appLockPinHash = hash,
+                appLockPinSalt = salt
+            )
+        }
+        _uiState.update { it.copy(snackbarMessage = "Блокировка приложения включена") }
+        return true
+    }
+
+    fun updateAppLockPin(pin: String): Boolean {
+        if (pin.length != 4 || pin.any { !it.isDigit() }) return false
+        val salt = AppLockCrypto.generateSalt()
+        val hash = AppLockCrypto.hashPin(pin, salt)
+        updateSettings {
+            it.copy(
+                appLockPinHash = hash,
+                appLockPinSalt = salt
+            )
+        }
+        _uiState.update { it.copy(snackbarMessage = "PIN-код обновлён") }
+        return true
+    }
+
+    fun disableAppLock() {
+        updateSettings { it.copy(appLockEnabled = false) }
+        _uiState.update {
+            it.copy(
+                isAppLocked = false,
+                snackbarMessage = "Блокировка приложения отключена"
             )
         }
     }
 
-    fun requestReload() {
-        _uiState.update { it.copy(browserActionNonce = it.browserActionNonce + 1L) }
+    fun setAppLockBiometricEnabled(enabled: Boolean) {
+        updateSettings { it.copy(appLockBiometricEnabled = enabled) }
+    }
+
+    fun verifyPinAndUnlock(pin: String): Boolean {
+        val settings = _uiState.value.settings
+        val valid = AppLockCrypto.verifyPin(pin, settings.appLockPinSalt, settings.appLockPinHash)
+        if (valid) {
+            _uiState.update { it.copy(isAppLocked = false) }
+        }
+        return valid
+    }
+
+    fun unlockWithBiometric() {
+        _uiState.update { it.copy(isAppLocked = false) }
+    }
+
+    fun lockAppIfEnabled() {
+        val settings = _uiState.value.settings
+        if (settings.appLockEnabled && settings.appLockPinHash.isNotBlank()) {
+            _uiState.update { it.copy(isAppLocked = true) }
+        }
+    }
+
+    fun setSearchEngine(engine: SearchEngine) {
+        updateSettings { it.copy(searchEngine = engine) }
+    }
+
+    fun setDesktopMode(enabled: Boolean) {
+        updateSettings { it.copy(desktopMode = enabled) }
+        _uiState.update { it.copy(profileSyncNonce = it.profileSyncNonce + 1L) }
+    }
+
+    fun setAdBlockEnabled(enabled: Boolean) {
+        updateSettings { it.copy(adBlockEnabled = enabled) }
+    }
+
+    fun setJavaScriptEnabled(enabled: Boolean) {
+        updateSettings { it.copy(javaScriptEnabled = enabled) }
+        _uiState.update { it.copy(profileSyncNonce = it.profileSyncNonce + 1L) }
+    }
+
+    fun setTextZoomPercent(percent: Int) {
+        val clamped = percent.coerceIn(75, 160)
+        updateSettings { it.copy(textZoomPercent = clamped) }
+    }
+
+    fun setAutoWipeOnProfileSwitch(enabled: Boolean) {
+        updateSettings { it.copy(autoWipeOnProfileSwitch = enabled) }
+    }
+
+    fun setBlockThirdPartyCookies(enabled: Boolean) {
+        updateSettings { it.copy(blockThirdPartyCookies = enabled) }
+    }
+
+    fun setDefaultWebRtcProtection(enabled: Boolean) {
+        updateSettings { it.copy(defaultWebRtcProtection = enabled) }
     }
 
     fun requestSessionWipe() {
@@ -265,29 +858,6 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 sessionWipeNonce = it.sessionWipeNonce + 1L,
                 snackbarMessage = "Cookies, кеш и локальное хранилище очищены"
-            )
-        }
-    }
-
-    fun updateBrowserNavigationState(
-        currentUrl: String?,
-        isLoading: Boolean,
-        progress: Int,
-        canGoBack: Boolean,
-        canGoForward: Boolean
-    ) {
-        _uiState.update { state ->
-            val safeDisplay = when {
-                state.isSelfTestMode -> CloakUiState.SELF_TEST_URL
-                !currentUrl.isNullOrBlank() -> currentUrl
-                else -> state.addressBarText
-            }
-            state.copy(
-                addressBarText = safeDisplay,
-                isLoadingPage = isLoading,
-                loadProgress = progress,
-                canGoBack = canGoBack,
-                canGoForward = canGoForward
             )
         }
     }
@@ -300,12 +870,37 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showProfileSheet = show) }
     }
 
+    fun setShowTabsSheet(show: Boolean) {
+        _uiState.update { it.copy(showTabsSheet = show) }
+    }
+
+    fun setShowHistorySheet(show: Boolean) {
+        _uiState.update { it.copy(showHistorySheet = show) }
+    }
+
     fun showMessage(message: String) {
         _uiState.update { it.copy(snackbarMessage = message) }
     }
 
     fun clearSnackbar() {
         _uiState.update { it.copy(snackbarMessage = null) }
+    }
+
+    private fun updateActiveTab(transform: (BrowserTab) -> BrowserTab) {
+        _uiState.update { state ->
+            val targetId = state.activeTab.id
+            state.copy(
+                tabs = state.tabs.map { if (it.id == targetId) transform(it) else it }
+            )
+        }
+    }
+
+    private fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
+        val updated = transform(_uiState.value.settings)
+        _uiState.update { it.copy(settings = updated) }
+        viewModelScope.launch {
+            profileStore.saveSettings(updated)
+        }
     }
 
     private fun updateActiveProfile(transform: (DeviceProfile) -> DeviceProfile) {
@@ -316,48 +911,91 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
             }
             state.copy(
                 profiles = updated,
-                browserActionNonce = state.browserActionNonce + 1L
+                profileSyncNonce = state.profileSyncNonce + 1L
             )
         }
-        persistCurrentState()
+        persistProfiles()
     }
 
-    private fun persistCurrentState() {
+    private fun persistProfiles() {
         val snapshot = _uiState.value
         if (snapshot.profiles.isEmpty() || snapshot.activeProfileId.isBlank()) return
         viewModelScope.launch {
-            profileStore.saveState(snapshot.profiles, snapshot.activeProfileId)
+            profileStore.saveProfiles(snapshot.profiles, snapshot.activeProfileId)
+        }
+    }
+
+    private fun persistBookmarks() {
+        val current = _uiState.value.bookmarks
+        viewModelScope.launch {
+            profileStore.saveBookmarks(current)
+        }
+    }
+
+    private fun persistHistory() {
+        val current = _uiState.value.history
+        viewModelScope.launch {
+            profileStore.saveHistory(current)
         }
     }
 
     companion object {
         private val BLOCKED_SCHEMES = setOf(
-            "javascript", "file", "content", "data", "intent", "vbscript", "about"
+            "javascript", "vbscript", "intent", "content", "file", "data"
         )
 
-        fun normalizeAndValidateUrl(raw: String): String? {
+        fun normalizeOrSearchUrl(raw: String, searchEngine: SearchEngine): String? {
             val cleaned = raw.trim()
             if (cleaned.isEmpty() || cleaned.contains('\n') || cleaned.contains('\r')) return null
 
             val lower = cleaned.lowercase()
-            val schemeSeparator = lower.indexOf(':')
-            if (schemeSeparator > 0) {
-                val scheme = lower.substring(0, schemeSeparator)
+            val colonIdx = lower.indexOf(':')
+            if (colonIdx > 0) {
+                val scheme = lower.substring(0, colonIdx)
                 if (scheme in BLOCKED_SCHEMES) return null
-                if (scheme != "https" && scheme != "http") return null
-                val parsed = Uri.parse(cleaned)
-                if (parsed.host.isNullOrBlank()) return null
-                return cleaned
+                if (scheme == "http" || scheme == "https") {
+                    val parsed = Uri.parse(cleaned)
+                    return if (!parsed.host.isNullOrBlank()) cleaned else null
+                }
             }
 
-            // Bare domain or query without scheme
-            val candidate = if (cleaned.contains('.') && !cleaned.contains(' ')) {
-                "https://$cleaned"
-            } else {
-                "https://duckduckgo.com/?q=${Uri.encode(cleaned)}"
+            // Treat single token with a dot (e.g. "github.com", "sub.site.ru/path") as a URL
+            val looksLikeDomain = !cleaned.contains(' ') &&
+                cleaned.contains('.') &&
+                !cleaned.startsWith('.') &&
+                !cleaned.endsWith('.')
+            if (looksLikeDomain) {
+                val candidate = "https://$cleaned"
+                val parsed = Uri.parse(candidate)
+                if (!parsed.host.isNullOrBlank()) return candidate
             }
-            val parsed = Uri.parse(candidate)
-            return if (parsed.scheme == "https" && !parsed.host.isNullOrBlank()) candidate else null
+
+            return searchEngine.buildSearchUrl(cleaned)
         }
+
+        fun normalizeDirectUrl(raw: String): String? {
+            val cleaned = raw.trim()
+            if (cleaned.isEmpty() || cleaned.contains('\n') || cleaned.contains('\r') || cleaned.contains(' ')) {
+                return null
+            }
+            val lower = cleaned.lowercase()
+            val colonIdx = lower.indexOf(':')
+            if (colonIdx > 0) {
+                val scheme = lower.substring(0, colonIdx)
+                if (scheme in BLOCKED_SCHEMES) return null
+                if (scheme == "http" || scheme == "https") {
+                    val parsed = Uri.parse(cleaned)
+                    return if (!parsed.host.isNullOrBlank()) cleaned else null
+                }
+                return null
+            }
+            if (!cleaned.contains('.') || cleaned.startsWith('.') || cleaned.endsWith('.')) return null
+            val candidate = "https://$cleaned"
+            val parsed = Uri.parse(candidate)
+            return if (!parsed.host.isNullOrBlank()) candidate else null
+        }
+
+        fun normalizeAndValidateUrl(raw: String): String? =
+            normalizeOrSearchUrl(raw, SearchEngine.DUCKDUCKGO)
     }
 }

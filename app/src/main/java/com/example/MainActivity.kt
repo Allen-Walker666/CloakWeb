@@ -2,10 +2,9 @@ package com.example
 
 import android.graphics.Color
 import android.os.Bundle
+import android.view.WindowManager
 import android.webkit.WebView
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
@@ -18,11 +17,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -36,25 +35,49 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.ui.screens.AppLockScreen
 import com.example.ui.screens.BrowserScreen
-import com.example.ui.screens.MaskingLabScreen
+import com.example.ui.screens.HistorySheet
 import com.example.ui.screens.ProfilePassportSheet
 import com.example.ui.screens.ProfilesScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.TabSwitcherSheet
 import com.example.ui.theme.CloakWebTheme
-import com.example.viewmodel.AppDestination
+import com.example.ui.theme.isCloakDarkTheme
+import com.example.viewmodel.CloakUiState
 import com.example.viewmodel.CloakViewModel
 
-class MainActivity : ComponentActivity() {
+const val ROUTE_BROWSER = "browser"
+const val ROUTE_PROFILES = "profiles"
+const val ROUTE_SETTINGS = "settings"
+
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching { WebView.setWebContentsDebuggingEnabled(false) }
@@ -63,28 +86,146 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
         setContent {
-            CloakWebTheme {
-                CloakWebApp()
-            }
+            CloakWebRoot(
+                onDarkModeChanged = { isDark ->
+                    val barStyle = if (isDark) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    }
+                    enableEdgeToEdge(
+                        statusBarStyle = barStyle,
+                        navigationBarStyle = barStyle
+                    )
+                },
+                onFullscreenSystemBars = { fullscreen ->
+                    val controller = WindowCompat.getInsetsController(window, window.decorView)
+                    if (fullscreen) {
+                        controller.systemBarsBehavior =
+                            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        controller.hide(WindowInsetsCompat.Type.systemBars())
+                    } else {
+                        controller.show(WindowInsetsCompat.Type.systemBars())
+                    }
+                },
+                onSecureFlagChanged = { hideInRecents ->
+                    if (hideInRecents) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                }
+            )
         }
     }
 }
 
 private data class NavItemSpec(
-    val destination: AppDestination,
+    val route: String,
     val labelRes: Int,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
     val testTag: String
 )
 
+private fun NavHostController.navigateTopLevel(route: String) {
+    navigate(route) {
+        popUpTo(graph.findStartDestination().id) {
+            saveState = true
+        }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
 @Composable
-private fun CloakWebApp(
+private fun CloakWebRoot(
+    onDarkModeChanged: (Boolean) -> Unit,
+    onFullscreenSystemBars: (Boolean) -> Unit,
+    onSecureFlagChanged: (Boolean) -> Unit,
     viewModel: CloakViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val isDark = isCloakDarkTheme(state.settings.themeMode)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Prevents background auto-lock from triggering when opening in-app pickers, Share, SAF, or external links
+    val suppressNextAutoLock = remember { mutableStateOf(false) }
+
+    LaunchedEffect(isDark) {
+        onDarkModeChanged(isDark)
+    }
+
+    LaunchedEffect(state.settings.hideInRecents) {
+        onSecureFlagChanged(state.settings.hideInRecents)
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (suppressNextAutoLock.value) {
+                        suppressNextAutoLock.value = false
+                    } else {
+                        viewModel.lockAppIfEnabled()
+                    }
+                }
+
+                Lifecycle.Event.ON_RESUME -> {
+                    suppressNextAutoLock.value = false
+                }
+
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    CloakWebTheme(
+        themeMode = state.settings.themeMode,
+        accentColor = state.settings.accentColor,
+        uiScale = state.settings.uiScale
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            CloakWebApp(
+                viewModel = viewModel,
+                state = state,
+                onFullscreenSystemBars = onFullscreenSystemBars,
+                onExternalActivityLaunch = { suppressNextAutoLock.value = true }
+            )
+
+            if (state.isAppLocked) {
+                AppLockScreen(
+                    biometricEnabled = state.settings.appLockBiometricEnabled,
+                    onVerifyPin = viewModel::verifyPinAndUnlock,
+                    onBiometricSuccess = viewModel::unlockWithBiometric,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloakWebApp(
+    viewModel: CloakViewModel,
+    state: CloakUiState,
+    onFullscreenSystemBars: (Boolean) -> Unit,
+    onExternalActivityLaunch: () -> Unit
+) {
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: ROUTE_BROWSER
     val snackbarHostState = remember { SnackbarHostState() }
     val blockedUrlText = stringResource(R.string.browser_blocked_scheme)
+    var isFullscreenVideo by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isFullscreenVideo) {
+        onFullscreenSystemBars(isFullscreenVideo)
+    }
 
     LaunchedEffect(state.snackbarMessage) {
         val message = state.snackbarMessage ?: return@LaunchedEffect
@@ -92,33 +233,28 @@ private fun CloakWebApp(
         viewModel.clearSnackbar()
     }
 
-    // Back gesture from secondary tabs returns to Profiles hub
-    BackHandler(enabled = state.currentDestination != AppDestination.PROFILES) {
-        viewModel.selectDestination(AppDestination.PROFILES)
-    }
-
     val navItems = remember {
         listOf(
             NavItemSpec(
-                destination = AppDestination.PROFILES,
-                labelRes = R.string.nav_profiles,
-                selectedIcon = Icons.Rounded.Shield,
-                unselectedIcon = Icons.Outlined.Shield,
-                testTag = "nav_item_profiles"
-            ),
-            NavItemSpec(
-                destination = AppDestination.BROWSER,
+                route = ROUTE_BROWSER,
                 labelRes = R.string.nav_browser,
                 selectedIcon = Icons.Rounded.Language,
                 unselectedIcon = Icons.Outlined.Language,
                 testTag = "nav_item_browser"
             ),
             NavItemSpec(
-                destination = AppDestination.MASKING,
-                labelRes = R.string.nav_masking,
-                selectedIcon = Icons.Rounded.Tune,
-                unselectedIcon = Icons.Outlined.Tune,
-                testTag = "nav_item_masking"
+                route = ROUTE_PROFILES,
+                labelRes = R.string.nav_profiles,
+                selectedIcon = Icons.Rounded.Shield,
+                unselectedIcon = Icons.Outlined.Shield,
+                testTag = "nav_item_profiles"
+            ),
+            NavItemSpec(
+                route = ROUTE_SETTINGS,
+                labelRes = R.string.nav_settings,
+                selectedIcon = Icons.Rounded.Settings,
+                unselectedIcon = Icons.Outlined.Settings,
+                testTag = "nav_item_settings"
             )
         )
     }
@@ -129,19 +265,19 @@ private fun CloakWebApp(
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets.safeDrawing,
+            contentWindowInsets = if (isFullscreenVideo) WindowInsets(0) else WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
-                if (!useNavigationRail) {
+                if (!useNavigationRail && !isFullscreenVideo) {
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surface,
                         contentColor = MaterialTheme.colorScheme.onSurface
                     ) {
                         navItems.forEach { item ->
-                            val selected = state.currentDestination == item.destination
+                            val selected = currentRoute == item.route
                             NavigationBarItem(
                                 selected = selected,
-                                onClick = { viewModel.selectDestination(item.destination) },
+                                onClick = { navController.navigateTopLevel(item.route) },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
@@ -168,17 +304,17 @@ private fun CloakWebApp(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (useNavigationRail) {
+                if (useNavigationRail && !isFullscreenVideo) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surface,
                         contentColor = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
                     ) {
                         navItems.forEach { item ->
-                            val selected = state.currentDestination == item.destination
+                            val selected = currentRoute == item.route
                             NavigationRailItem(
                                 selected = selected,
-                                onClick = { viewModel.selectDestination(item.destination) },
+                                onClick = { navController.navigateTopLevel(item.route) },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
@@ -199,40 +335,106 @@ private fun CloakWebApp(
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    when (state.currentDestination) {
-                        AppDestination.PROFILES -> ProfilesScreen(
+                NavHost(
+                    navController = navController,
+                    startDestination = ROUTE_BROWSER,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                ) {
+                    composable(ROUTE_BROWSER) {
+                        BrowserScreen(
+                            state = state,
+                            onNavigateInput = viewModel::navigateActiveTab,
+                            onOpenNewTabWithUrl = { url ->
+                                viewModel.createNewTab(
+                                    initialUrl = url,
+                                    isIncognito = state.activeTab.isIncognito
+                                )
+                            },
+                            onNewTab = { viewModel.createNewTab(isIncognito = false) },
+                            onNewIncognitoTab = { viewModel.createNewTab(isIncognito = true) },
+                            onSwitchAdjacentTab = viewModel::switchAdjacentTab,
+                            onOpenStartPage = viewModel::openStartPageInActiveTab,
+                            onReload = viewModel::requestReloadActiveTab,
+                            onDesktopModeToggle = viewModel::setDesktopMode,
+                            onToggleBookmark = viewModel::toggleBookmarkForActiveTab,
+                            onAddBookmark = viewModel::addBookmark,
+                            onUpdateBookmark = viewModel::updateBookmark,
+                            onRemoveBookmark = viewModel::removeBookmark,
+                            onOpenTabsSheet = { viewModel.setShowTabsSheet(true) },
+                            onOpenHistorySheet = { viewModel.setShowHistorySheet(true) },
+                            onOpenProfileSheet = { viewModel.setShowProfileSheet(true) },
+                            onOpenSettings = { navController.navigateTopLevel(ROUTE_SETTINGS) },
+                            onLockApp = viewModel::lockAppIfEnabled,
+                            onFullscreenChanged = { isFullscreenVideo = it },
+                            onTabNavigationUpdate = viewModel::onTabNavigationUpdate,
+                            onRecordHistory = viewModel::recordHistoryVisit,
+                            onDocumentStartSupported = viewModel::setDocumentStartSupported,
+                            onBlockedUrl = { viewModel.showMessage(blockedUrlText) },
+                            onShowMessage = viewModel::showMessage,
+                            onExternalActivityLaunch = onExternalActivityLaunch
+                        )
+                    }
+
+                    composable(ROUTE_PROFILES) {
+                        ProfilesScreen(
                             state = state,
                             onSelectCountry = viewModel::selectCountryFilter,
                             onGenerateProfile = { viewModel.generateAndActivateProfile() },
+                            onAutoDetectIp = viewModel::detectAndSyncActiveProfileWithIp,
                             onActivateProfile = viewModel::activateProfile,
                             onRegenerateProfile = viewModel::regenerateProfile,
+                            onUpdateProxy = viewModel::updateProfileProxy,
                             onDeleteProfile = viewModel::deleteProfile,
-                            onOpenBrowser = { viewModel.openBrowser(runSelfTest = false) },
-                            onRunSelfTest = { viewModel.openBrowser(runSelfTest = true) },
+                            onOpenBrowser = { navController.navigateTopLevel(ROUTE_BROWSER) },
                             onInspectActiveProfile = { viewModel.setShowProfileSheet(true) }
                         )
+                    }
 
-                        AppDestination.BROWSER -> BrowserScreen(
-                            state = state,
-                            onAddressBarChange = viewModel::updateAddressBarText,
-                            onNavigateInput = viewModel::navigateToInput,
-                            onOpenSelfTest = { viewModel.openBrowser(runSelfTest = true) },
-                            onReload = viewModel::requestReload,
-                            onWipeSession = viewModel::requestSessionWipe,
-                            onOpenProfileSheet = { viewModel.setShowProfileSheet(true) },
-                            onNavigationStateChange = viewModel::updateBrowserNavigationState,
-                            onDocumentStartSupported = viewModel::setDocumentStartSupported,
-                            onBlockedUrl = { viewModel.showMessage(blockedUrlText) }
-                        )
-
-                        AppDestination.MASKING -> MaskingLabScreen(
-                            profile = state.activeProfile,
+                    composable(ROUTE_SETTINGS) {
+                        SettingsScreen(
+                            settings = state.settings,
+                            activeProfile = state.activeProfile,
+                            historyCount = state.history.size,
+                            documentStartSupported = state.documentStartSupported,
+                            onThemeModeChange = viewModel::setThemeMode,
+                            onAccentColorChange = viewModel::setAccentColor,
+                            onUiScaleChange = viewModel::setUiScale,
+                            onAddressBarBottomChange = viewModel::setAddressBarAtBottom,
+                            onForceDarkWebChange = viewModel::setForceDarkWebPages,
+                            onHideInRecentsChange = viewModel::setHideInRecents,
+                            onAutoDetectCountryOnLaunchChange = viewModel::setAutoDetectCountryOnLaunch,
+                            onEnableAppLockWithPin = viewModel::enableAppLockWithPin,
+                            onUpdateAppLockPin = viewModel::updateAppLockPin,
+                            onDisableAppLock = viewModel::disableAppLock,
+                            onBiometricLockChange = viewModel::setAppLockBiometricEnabled,
+                            onAiEnabledChange = viewModel::setAiEnabled,
+                            onGeminiApiKeyChange = viewModel::setGeminiApiKey,
+                            onAiModelChange = viewModel::setAiModel,
+                            onAiBaseUrlChange = viewModel::setAiBaseUrl,
+                            onBuildBackupJson = viewModel::buildBackupJson,
+                            onImportBackupJson = viewModel::importBackupJson,
+                            onSearchEngineChange = viewModel::setSearchEngine,
+                            onDesktopModeChange = viewModel::setDesktopMode,
+                            onAdBlockChange = viewModel::setAdBlockEnabled,
+                            onJavaScriptChange = viewModel::setJavaScriptEnabled,
+                            onTextZoomChange = viewModel::setTextZoomPercent,
+                            onAutoWipeChange = viewModel::setAutoWipeOnProfileSwitch,
+                            onBlockThirdPartyCookiesChange = viewModel::setBlockThirdPartyCookies,
+                            onDefaultWebRtcChange = viewModel::setDefaultWebRtcProtection,
                             onToggleLayer = viewModel::toggleLayer,
                             onCanvasNoiseChange = viewModel::updateCanvasNoise,
                             onRectsNoiseChange = viewModel::updateRectsNoise,
                             onRerollNoise = viewModel::rerollActiveNoise,
-                            onShowMessage = viewModel::showMessage
+                            onOpenHistory = { viewModel.setShowHistorySheet(true) },
+                            onWipeNow = viewModel::requestSessionWipe,
+                            onRunSelfTest = {
+                                viewModel.openSelfTestInActiveTab()
+                                navController.navigateTopLevel(ROUTE_BROWSER)
+                            },
+                            onShowMessage = viewModel::showMessage,
+                            onExternalActivityLaunch = onExternalActivityLaunch
                         )
                     }
                 }
@@ -246,7 +448,33 @@ private fun CloakWebApp(
             profile = activeProfile,
             onDismiss = { viewModel.setShowProfileSheet(false) },
             onRegenerate = { viewModel.regenerateProfile(activeProfile.id) },
-            onOpenLayers = { viewModel.selectDestination(AppDestination.MASKING) }
+            onOpenSettings = { navController.navigateTopLevel(ROUTE_SETTINGS) }
+        )
+    }
+
+    if (state.showTabsSheet) {
+        TabSwitcherSheet(
+            tabs = state.tabs,
+            activeTabId = state.activeTab.id,
+            onSelectTab = viewModel::selectTab,
+            onCloseTab = viewModel::closeTab,
+            onNewTab = { viewModel.createNewTab(isIncognito = false) },
+            onNewIncognitoTab = { viewModel.createNewTab(isIncognito = true) },
+            onCloseAll = viewModel::closeAllTabs,
+            onDismiss = { viewModel.setShowTabsSheet(false) }
+        )
+    }
+
+    if (state.showHistorySheet) {
+        HistorySheet(
+            history = state.history,
+            onOpenUrl = { url ->
+                viewModel.navigateActiveTab(url)
+                navController.navigateTopLevel(ROUTE_BROWSER)
+            },
+            onDeleteEntry = viewModel::deleteHistoryEntry,
+            onClearAll = viewModel::clearAllHistory,
+            onDismiss = { viewModel.setShowHistorySheet(false) }
         )
     }
 }

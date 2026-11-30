@@ -1,50 +1,142 @@
 <resources>
     <string name="app_name">CloakWeb</string>
 
-    <!-- Navigation -->
-    <string name="nav_profiles">Профили</string>
+    <!-- 3-Tab Bottom Navigation -->
     <string name="nav_browser">Браузер</string>
-    <string name="nav_masking">Слои и JS</string>
+    <string name="nav_profiles">Профили</string>
+    <string name="nav_settings">Настройки</string>
+
+    <!-- Browser & Start Page -->
+    <string name="browser_url_placeholder">Поиск или введите адрес…</string>
+    <string name="browser_start_subtitle">Приватный мобильный браузер</string>
+    <string name="browser_search_hint_format">Поиск в %1$s или URL…</string>
+    <string name="browser_bookmarks_title">Закладки</string>
+    <string name="browser_bookmarks_add">Добавить</string>
+    <string name="browser_bookmarks_empty">Нажмите «+ Добавить» или звёздочку в адресной строке, чтобы сохранить любимые сайты</string>
+    <string name="browser_bookmark_added">Добавлено в закладки</string>
+    <string name="browser_bookmark_updated">Закладка обновлена</string>
+    <string name="browser_bookmark_removed">Удалено из закладок</string>
+    <string name="browser_bookmark_cd">Добавить или удалить закладку</string>
+    <string name="browser_bookmark_edit_cd">Редактировать закладку</string>
+    <string name="bookmark_dialog_add_title">Новая закладка</string>
+    <string name="bookmark_dialog_edit_title">Редактировать закладку</string>
+    <string name="bookmark_dialog_name_label">Название</string>
+    <string name="bookmark_dialog_name_placeholder">Например, GitHub</string>
+    <string name="bookmark_dialog_url_label">URL сайта</string>
+    <string name="bookmark_dialog_url_placeholder">https://example.com</string>
+    <string name="bookmark_dialog_invalid_url">Введите корректный HTTP/HTTPS адрес сайта</string>
+    <string name="browser_tabs_cd">Открыть вкладки</string>
+    <string name="browser_history_cd">История посещений</string>
+    <string name="browser_home_cd">Стартовая страница</string>
+    <string name="browser_clear_url_cd">Очистить адрес</string>
+    <string name="browser_back_cd">Назад</string>
+    <string name="browser_forward_cd">Вперёд</string>
+    <string name="browser_reload_cd">Обновить страницу</string>
+    <string name="browser_wipe_cd">Очистить cookies и кеш</string>
+    <string name="browser_new_tab">Новая вкладка</string>
+    <string name="browser_tabs_title">Вкладки</string>
+    <string name="browser_close_all_tabs">Закрыть все</string>
+    <string name="browser_close_tab_cd">Закрыть вкладку</string>
+    <string name="browser_start_page_title">Стартовая страница</string>
+    <string name="browser_session_wiped">Cookies, кеш и локальное хранилище очищены</string>
+    <string name="browser_blocked_scheme">Небезопасная схема ссылки заблокирована</string>
+    <string name="browser_desktop_badge">ПК</string>
+    <string name="browser_renderer_crashed_title">Вкладка была остановлена системой</string>
+    <string name="browser_renderer_crashed_desc">Нажмите ниже, чтобы безопасно перезапустить страницу с активным профилем.</string>
+    <string name="browser_renderer_restart">Перезапустить вкладку</string>
+
+    <!-- History Sheet -->
+    <string name="history_title">История посещений</string>
+    <string name="history_search_placeholder">Поиск по истории…</string>
+    <string name="history_clear_all">Очистить</string>
+    <string name="history_cleared">История посещений очищена</string>
+    <string name="history_empty">История посещений пока пуста</string>
+    <string name="history_empty_search">Ничего не найдено по запросу</string>
+    <string name="history_delete_item_cd">Удалить запись</string>
 
     <!-- Profiles Screen -->
-    <string name="profiles_title">Маскировка сессий</string>
-    <string name="profiles_subtitle">8-уровневая подмена отпечатка и защита WebRTC</string>
-    <string name="profiles_region_header">Регион генерации</string>
+    <string name="profiles_title">Профили устройств</string>
+    <string name="profiles_subtitle">Изолированные профили под регион и VPN/IP</string>
+    <string name="profiles_region_header">Регион профиля</string>
+    <string name="profiles_auto_ip_action">Авто (по IP / VPN)</string>
+    <string name="profiles_auto_ip_detecting">Определение IP…</string>
+    <string name="profiles_ip_not_detected">IP не определён — нажмите для синхронизации</string>
+    <string name="profiles_ip_refresh_cd">Обновить IP и страну</string>
+    <string name="profiles_vpn_hint">Выбор страны (DE, US, GB и др.) или кнопка «Авто (по IP / VPN)» настраивают часовой пояс, язык и модель Android-устройства под ваш VPN. Также можно задать локальный HTTP-прокси (host:port).</string>
     <string name="profiles_random_region">Случайная</string>
     <string name="profiles_generate_action">Новый профиль</string>
     <string name="profiles_open_browser">Открыть браузер</string>
-    <string name="profiles_run_self_test">Тест отпечатка</string>
-    <string name="profiles_active_sessions">Сохранённые сессии</string>
+    <string name="profiles_active_sessions">Сохранённые профили</string>
     <string name="profiles_active_badge">АКТИВЕН</string>
     <string name="profiles_layers_active_format">%1$d / 8 слоёв</string>
     <string name="profiles_delete_cd">Удалить профиль</string>
     <string name="profiles_clone_cd">Обновить профиль</string>
+    <string name="profiles_proxy_action">HTTP-прокси</string>
+    <string name="profiles_proxy_none">Без прокси (системный VPN)</string>
+    <string name="profiles_proxy_dialog_title">Локальный HTTP-прокси</string>
+    <string name="profiles_proxy_dialog_desc">Укажите адрес в формате host:port (например, 127.0.0.1:8080). Оставьте пустым для использования системного подключения / VPN.</string>
+    <string name="profiles_proxy_placeholder">127.0.0.1:8080</string>
+    <string name="profiles_proxy_unsupported">ProxyController не поддерживается текущей версией WebView</string>
+    <string name="profiles_proxy_invalid">Неверный формат. Используйте host:port (порт 1–65535)</string>
+    <string name="profiles_proxy_saved">Настройка прокси обновлена</string>
+    <string name="profiles_save">Сохранить</string>
+    <string name="profiles_cancel">Отмена</string>
+    <string name="profiles_clear_proxy">Сбросить</string>
     <string name="profiles_empty_title">Нет профилей</string>
-    <string name="profiles_empty_subtitle">Сгенерируйте профиль Android для защищённой сессии</string>
+    <string name="profiles_empty_subtitle">Создайте профиль устройства для приватной сессии</string>
 
-    <!-- Browser Screen -->
-    <string name="browser_url_placeholder">Введите HTTPS-адрес или домен…</string>
-    <string name="browser_back_cd">Назад</string>
-    <string name="browser_forward_cd">Вперёд</string>
-    <string name="browser_reload_cd">Обновить страницу</string>
-    <string name="browser_wipe_cd">Очистить cookies и кеш сессии</string>
-    <string name="browser_info_cd">Сводка активного профиля</string>
-    <string name="browser_shortcut_selftest">Self-Test</string>
-    <string name="browser_shortcut_browserleaks">BrowserLeaks</string>
-    <string name="browser_shortcut_amiunique">AmIUnique</string>
-    <string name="browser_shortcut_ip">WebRTC Leak</string>
-    <string name="browser_session_wiped">Cookies, кеш и локальное хранилище очищены</string>
-    <string name="browser_blocked_scheme">Разрешены только безопасные адреса HTTPS/HTTP</string>
-    <string name="browser_injection_doc_start">Document-Start JS • Debug OFF</string>
-    <string name="browser_injection_fallback">Page-Start JS • Debug OFF</string>
+    <!-- Settings Screen: Appearance -->
+    <string name="settings_title">Настройки</string>
+    <string name="settings_subtitle">Внешний вид, браузер, приватность и антидетект</string>
+    <string name="settings_section_appearance">Внешний вид</string>
+    <string name="settings_theme_title">Тема оформления</string>
+    <string name="settings_theme_dark">Тёмная (изумрудная)</string>
+    <string name="settings_theme_amoled">AMOLED-чёрная</string>
+    <string name="settings_theme_light">Светлая</string>
+    <string name="settings_theme_system">Системная</string>
+    <string name="settings_accent_title">Акцентный цвет</string>
+    <string name="settings_accent_emerald">Изумрудный</string>
+    <string name="settings_accent_blue">Синий</string>
+    <string name="settings_accent_purple">Фиолетовый</string>
+    <string name="settings_accent_amber">Янтарный</string>
+    <string name="settings_ui_scale_title">Масштаб интерфейса</string>
+    <string name="settings_ui_scale_compact">Компактный 85%</string>
+    <string name="settings_ui_scale_standard">Стандартный 100%</string>
+    <string name="settings_ui_scale_large">Крупный 115%</string>
+    <string name="settings_bottom_bar_title">Адресная строка снизу</string>
+    <string name="settings_bottom_bar_desc">Перенести адресную строку в нижнюю часть экрана для удобного управления одной рукой</string>
 
-    <!-- Masking Layers & Script Screen -->
-    <string name="masking_title">Слои маскировки</string>
-    <string name="masking_subtitle">Управляйте каждым вектором applyDeepMasking</string>
+    <!-- Settings Screen: General & Privacy -->
+    <string name="settings_section_general">Основные настройки браузера</string>
+    <string name="settings_search_engine_title">Поисковая система по умолчанию</string>
+    <string name="settings_desktop_mode_title">Версия для ПК</string>
+    <string name="settings_desktop_mode_desc">Запрашивать десктопные версии сайтов и десктопный User-Agent</string>
+    <string name="settings_adblock_title">Блокировка рекламы и трекеров</string>
+    <string name="settings_adblock_desc">Фильтровать рекламные и аналитические скрипты на уровне запросов</string>
+    <string name="settings_js_title">JavaScript</string>
+    <string name="settings_js_desc">Включить выполнение скриптов (нужно для большинства современных сайтов)</string>
+    <string name="settings_font_size_title">Размер шрифта страниц</string>
+    <string name="settings_section_privacy">Приватность и данные</string>
+    <string name="settings_auto_ip_launch_title">Автоматически определять страну при запуске</string>
+    <string name="settings_auto_ip_launch_desc">Запрашивать текущий IP/VPN через ipwho.is при старте и подстраивать профиль под регион</string>
+    <string name="settings_auto_wipe_title">Автоочистка при смене профиля</string>
+    <string name="settings_auto_wipe_desc">Удалять cookies, кеш и WebStorage при переключении профиля</string>
+    <string name="settings_block_3p_cookies_title">Блокировать сторонние cookies</string>
+    <string name="settings_block_3p_cookies_desc">Запрещать межсайтовые трекеры в CookieManager</string>
+    <string name="settings_default_webrtc_title">Защита WebRTC по умолчанию</string>
+    <string name="settings_default_webrtc_desc">Включать перехват ICE-кандидатов для всех новых профилей</string>
+    <string name="settings_open_history">История посещений</string>
+    <string name="settings_wipe_now">Очистить cookies и кеш</string>
+
+    <!-- Collapsible Advanced Anti-Detect Section -->
+    <string name="settings_advanced_title">Расширенные настройки антидетекта</string>
+    <string name="settings_advanced_subtitle">Слои отпечатка, WebGL, Canvas, WebRTC, отладка и JS</string>
+    <string name="settings_run_self_test">Открыть тест отпечатка</string>
+    <string name="settings_debugging_status">WebContentsDebugging: отключён (false)</string>
     <string name="masking_layer_navigator">1. Navigator и локаль</string>
     <string name="masking_layer_navigator_desc">User-Agent, platform, CPU cores, RAM, языки, touchPoints, webdriver=false</string>
     <string name="masking_layer_client_hints">2. User-Agent Client Hints</string>
-    <string name="masking_layer_client_hints_desc">brands, mobile, platform и getHighEntropyValues для Chrome 110+</string>
+    <string name="masking_layer_client_hints_desc">brands, mobile, platform и getHighEntropyValues</string>
     <string name="masking_layer_screen">3. Экран и DPR</string>
     <string name="masking_layer_screen_desc">screen.width/height, availWidth/Height, colorDepth 24, devicePixelRatio</string>
     <string name="masking_layer_timezone">4. Часовой пояс (Intl + Date)</string>
@@ -52,14 +144,13 @@
     <string name="masking_layer_webgl">5. WebGL (GPU)</string>
     <string name="masking_layer_webgl_desc">Подмена UNMASKED_VENDOR_WEBGL (37445) и RENDERER (37446)</string>
     <string name="masking_layer_canvas">6. Canvas шум</string>
-    <string name="masking_layer_canvas_desc">Микро-примесь альфа-канала при вызове HTMLCanvasElement.toDataURL</string>
+    <string name="masking_layer_canvas_desc">Микро-примесь альфа-канала при вызове toDataURL</string>
     <string name="masking_layer_rects">7. ClientRects микро-сдвиг</string>
     <string name="masking_layer_rects_desc">Субпиксельный сдвиг координат Element.prototype.getClientRects</string>
     <string name="masking_layer_webrtc">8. WebRTC защита от утечки IP</string>
-    <string name="masking_layer_webrtc_desc">Перехват RTCPeerConnection ICE-кандидатов, очистка SDP и WebView Debug=false</string>
+    <string name="masking_layer_webrtc_desc">Перехват RTCPeerConnection ICE-кандидатов и очистка SDP</string>
     <string name="masking_noise_canvas_label">Интенсивность Canvas-шума</string>
     <string name="masking_noise_rects_label">Сдвиг ClientRects (px)</string>
-    <string name="masking_script_header">Скрипт applyDeepMasking(profile)</string>
     <string name="masking_copy_js">Копировать JS</string>
     <string name="masking_copy_json">Копировать JSON</string>
     <string name="masking_copied_js">Скрипт applyDeepMasking скопирован</string>
@@ -70,4 +161,109 @@
     <string name="sheet_profile_details">Паспорт текущей сессии</string>
     <string name="sheet_close">Закрыть</string>
     <string name="sheet_regenerate">Сгенерировать заново</string>
+
+    <!-- Browser Menu, Find in Page, Share, Downloads, External Links -->
+    <string name="browser_menu_cd">Меню браузера</string>
+    <string name="browser_menu_find_in_page">Найти на странице</string>
+    <string name="browser_menu_share">Поделиться ссылкой</string>
+    <string name="browser_menu_new_tab">Новая вкладка</string>
+    <string name="browser_menu_desktop_mode">Версия для ПК</string>
+    <string name="browser_menu_lock_now">Заблокировать CloakWeb</string>
+    <string name="browser_find_placeholder">Найти на странице…</string>
+    <string name="browser_find_prev_cd">Предыдущее совпадение</string>
+    <string name="browser_find_next_cd">Следующее совпадение</string>
+    <string name="browser_find_close_cd">Закрыть поиск</string>
+    <string name="browser_download_started">Загрузка начата: %1$s</string>
+    <string name="browser_download_failed">Не удалось начать загрузку файла</string>
+    <string name="browser_external_no_app">Не найдено приложение для открытия ссылки</string>
+    <string name="browser_share_chooser">Поделиться ссылкой</string>
+
+    <!-- Force Dark & App Lock (PIN / Biometrics) -->
+    <string name="settings_force_dark_web_title">Затемнять светлые сайты</string>
+    <string name="settings_force_dark_web_desc">Принудительная тёмная тема веб-страниц через WebSettingsCompat</string>
+    <string name="settings_doc_start_status_active">DocumentStart JS (main + iframe): активен</string>
+    <string name="settings_doc_start_status_fallback">DocumentStart JS: резервный режим onPageStarted</string>
+    <string name="settings_app_lock_title">Блокировка приложения</string>
+    <string name="settings_app_lock_desc">Защитить вход в CloakWeb 4-значным PIN-кодом и биометрией</string>
+    <string name="settings_app_lock_change_pin">Изменить PIN-код</string>
+    <string name="settings_app_lock_biometric_title">Разблокировка по отпечатку</string>
+    <string name="settings_app_lock_biometric_desc">Использовать системный BiometricPrompt при входе</string>
+    <string name="lock_screen_title">CloakWeb защищён</string>
+    <string name="lock_screen_subtitle">Введите 4-значный PIN-код для входа</string>
+    <string name="lock_screen_wrong_pin">Неверный PIN-код. Попробуйте снова</string>
+    <string name="lock_screen_biometric_title">Вход в CloakWeb</string>
+    <string name="lock_screen_biometric_subtitle">Подтвердите личность для разблокировки браузера</string>
+    <string name="lock_screen_biometric_negative">Использовать PIN</string>
+    <string name="lock_screen_biometric_cd">Разблокировать по отпечатку</string>
+    <string name="lock_screen_backspace_cd">Удалить цифру</string>
+    <string name="pin_dialog_setup_title">Задать 4-значный PIN</string>
+    <string name="pin_dialog_change_title">Изменить PIN-код</string>
+    <string name="pin_dialog_enter_label">PIN-код (4 цифры)</string>
+    <string name="pin_dialog_confirm_label">Повторите PIN-код</string>
+    <string name="pin_dialog_error_length">Введите ровно 4 цифры</string>
+    <string name="pin_dialog_error_mismatch">PIN-коды не совпадают</string>
+
+    <!-- Long-Press Context Menu, Reader Mode, Translator -->
+    <string name="browser_context_open_new_tab">Открыть в новой вкладке</string>
+    <string name="browser_context_copy_link">Скопировать ссылку</string>
+    <string name="browser_context_download">Скачать файл / картинку</string>
+    <string name="browser_context_share">Поделиться</string>
+    <string name="browser_link_copied">Ссылка скопирована</string>
+    <string name="browser_menu_translate_ru">Перевести на русский</string>
+    <string name="browser_menu_reader_mode">Режим чтения</string>
+    <string name="browser_reader_mode_enabled">Режим чтения включён</string>
+
+    <!-- Incognito (Ghost) Mode -->
+    <string name="browser_new_incognito_tab">Инкогнито (Призрак)</string>
+    <string name="browser_menu_new_incognito_tab">Новая вкладка Инкогнито</string>
+    <string name="browser_incognito_badge">Призрак</string>
+    <string name="browser_incognito_title">Режим Инкогнито (Призрак)</string>
+    <string name="browser_incognito_desc">Посещённые сайты не сохраняются в историю, а cookies и кэш очищаются сразу при закрытии вкладки.</string>
+    <string name="browser_incognito_wiped">Данные вкладки Инкогнито очищены</string>
+
+    <!-- Privacy: Hide in Recents & JSON Backup -->
+    <string name="settings_hide_recents_title">Скрывать экран в списке приложений</string>
+    <string name="settings_hide_recents_desc">Включает защиту FLAG_SECURE: скрывает превью браузера в недавних приложениях и блокирует скриншоты</string>
+    <string name="settings_backup_title">Резервное копирование (JSON)</string>
+    <string name="settings_backup_desc">Сохраните или восстановите закладки, настройки и профили устройств (PIN-код и API-ключ не включаются в файл)</string>
+    <string name="settings_backup_export">Экспортировать (JSON)</string>
+    <string name="settings_backup_import">Импортировать из файла</string>
+    <string name="settings_backup_export_success">Бэкап успешно сохранён</string>
+    <string name="settings_backup_export_error">Не удалось сохранить файл бэкапа</string>
+    <string name="settings_backup_import_error">Не удалось прочитать файл бэкапа</string>
+
+    <!-- AI Assistant Settings & Sheet (Gemini API) -->
+    <string name="settings_section_ai">ИИ-помощник</string>
+    <string name="settings_ai_enable_title">Включить ИИ-помощник (Gemini)</string>
+    <string name="settings_ai_enable_desc">Кнопка ИИ на панели браузера для пересказа статей, конспектов YouTube, перевода и чата по странице</string>
+    <string name="settings_ai_key_label">Gemini API Key</string>
+    <string name="settings_ai_key_placeholder">AIza…</string>
+    <string name="settings_ai_key_toggle_cd">Показать или скрыть ключ</string>
+    <string name="settings_ai_model_title">Модель Gemini</string>
+    <string name="settings_ai_base_url_label">Custom Base URL (необязательно)</string>
+    <string name="settings_ai_base_url_placeholder">https://generativelanguage.googleapis.com</string>
+    <string name="settings_ai_base_url_invalid">Введите корректный HTTP/HTTPS адрес</string>
+    <string name="settings_ai_base_url_saved">Настройки ИИ сохранены</string>
+    <string name="settings_ai_reset_url">Сбросить URL</string>
+
+    <string name="browser_ai_cd">Открыть ИИ-помощник</string>
+    <string name="ai_sheet_title">ИИ-помощник</string>
+    <string name="ai_sheet_clear_cd">Очистить диалог</string>
+    <string name="ai_sheet_copy_cd">Копировать ответ</string>
+    <string name="ai_sheet_copied">Ответ ИИ скопирован</string>
+    <string name="ai_sheet_action_summarize">Пересказать страницу</string>
+    <string name="ai_sheet_action_youtube">Конспект видео (YouTube)</string>
+    <string name="ai_sheet_action_translate">Перевести страницу (ИИ)</string>
+    <string name="ai_sheet_youtube_detected">Обнаружено видео YouTube — доступен конспект с таймкодами</string>
+    <string name="ai_sheet_start_page_hint">Откройте любой сайт или видео на YouTube, чтобы сделать выжимку, перевод или задать вопрос по странице.</string>
+    <string name="ai_sheet_chat_placeholder">Задайте вопрос по странице…</string>
+    <string name="ai_sheet_send_cd">Отправить вопрос</string>
+    <string name="ai_sheet_thinking">ИИ анализирует страницу…</string>
+    <string name="ai_sheet_missing_key_title">Не указан Gemini API Key</string>
+    <string name="ai_sheet_missing_key_desc">Добавьте свой ключ Gemini API в Настройках браузера, чтобы пользоваться пересказом, переводом и чатом по странице.</string>
+    <string name="ai_sheet_open_settings">Перейти в Настройки</string>
+    <string name="ai_sheet_error_403_title">Доступ ограничен по региону (HTTP 403)</string>
+    <string name="ai_sheet_error_403_desc">Gemini API заблокирован для вашего текущего региона. Включите VPN или укажите свой прокси-адрес в поле Custom Base URL в Настройках.</string>
+    <string name="ai_sheet_error_invalid_key">Неверный Gemini API Key. Проверьте ключ в Настройках.</string>
+    <string name="ai_sheet_empty_page_text">На странице не найден текст для анализа.</string>
 </resources>

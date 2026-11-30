@@ -270,7 +270,7 @@ object AndroidProfileGenerator {
                 ?: countries[random.nextInt(countries.size)]
         }
 
-        val device = deviceTemplates[random.nextInt(deviceTemplates.size)]
+        val device = pickDeviceForRegion(country.code)
         val (chromeMajor, chromeFull) = chromeVersions[random.nextInt(chromeVersions.size)]
 
         val userAgent =
@@ -306,6 +306,133 @@ object AndroidProfileGenerator {
             createdAtMillis = System.currentTimeMillis()
         )
     }
+
+    /**
+     * Synchronizes an existing profile (or creates one) using live IP/VPN geolocation from ipwho.is,
+     * applying the real timezone, regional locale/flag, and a region-appropriate Android device model.
+     */
+    fun generateForGeo(geo: IpGeoResult, existing: DeviceProfile?): DeviceProfile {
+        val code = geo.countryCode.uppercase()
+        val localeSpec = buildLocaleFromGeo(geo)
+        val device = pickDeviceForRegion(code)
+        val (chromeMajor, chromeFull) = chromeVersions[random.nextInt(chromeVersions.size)]
+
+        val userAgent =
+            "Mozilla/5.0 (Linux; Android ${device.androidVersion}; ${device.model}) " +
+                "AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/$chromeFull Mobile Safari/537.36"
+
+        return DeviceProfile(
+            id = existing?.id ?: UUID.randomUUID().toString(),
+            label = device.label,
+            manufacturer = device.manufacturer,
+            model = device.model,
+            androidVersion = device.androidVersion,
+            chromeMajor = chromeMajor,
+            chromeFull = chromeFull,
+            userAgent = userAgent,
+            platform = "Linux armv81",
+            cores = device.cores,
+            memory = device.memory,
+            screen = device.screen,
+            locale = localeSpec,
+            webgl = device.webgl,
+            noise = existing?.noise ?: generateNoise(),
+            layers = existing?.layers ?: MaskingLayers(),
+            proxyAddress = existing?.proxyAddress ?: "",
+            detectedIp = geo.ip,
+            detectedCountryLabel = "${localeSpec.flag} ${localeSpec.countryName} (${localeSpec.countryCode})",
+            createdAtMillis = System.currentTimeMillis()
+        )
+    }
+
+    private fun pickDeviceForRegion(countryCode: String): DeviceTemplate {
+        val preferredLabels: Set<String> = when (countryCode.uppercase()) {
+            "US", "CA", "GB", "AU" -> setOf(
+                "Pixel 9 Pro", "Pixel 8a", "Galaxy S24 Ultra", "OnePlus 12", "Motorola Edge 50 Pro"
+            )
+            "JP" -> setOf(
+                "Sony Xperia 1 VI", "Pixel 9 Pro", "Pixel 8a", "Galaxy S24 Ultra"
+            )
+            "DE", "FR", "NL", "PL", "CH", "AT", "BE", "SE", "FI", "NO", "ES", "IT", "CZ" -> setOf(
+                "Galaxy S24 Ultra", "Galaxy A55 5G", "Xiaomi 14", "Nothing Phone (2)", "Pixel 9 Pro", "POCO F6 Pro"
+            )
+            else -> setOf(
+                "Galaxy S24 Ultra", "Galaxy A55 5G", "Xiaomi 14", "POCO F6 Pro", "OnePlus 12", "Motorola Edge 50 Pro"
+            )
+        }
+        val pool = deviceTemplates.filter { it.label in preferredLabels }.ifEmpty { deviceTemplates }
+        return pool[random.nextInt(pool.size)]
+    }
+
+    private fun buildLocaleFromGeo(geo: IpGeoResult): LocaleSpec {
+        val code = geo.countryCode.uppercase()
+        val preset = countries.firstOrNull { it.code.equals(code, ignoreCase = true) }
+        if (preset != null) {
+            return LocaleSpec(
+                countryCode = preset.code,
+                countryName = preset.nameRu,
+                flag = preset.flag,
+                language = preset.language,
+                languages = preset.languages,
+                timezone = geo.timezoneId.ifBlank { preset.timezone },
+                timezoneOffset = geo.jsTimezoneOffsetMinutes
+            )
+        }
+
+        val flag = countryCodeToFlagEmoji(code)
+        val localizedRuName = runCatching {
+            java.util.Locale("", code).getDisplayCountry(java.util.Locale("ru"))
+        }.getOrNull()?.takeIf { it.isNotBlank() && !it.equals(code, ignoreCase = true) }
+            ?: geo.countryNameEn
+
+        val (lang, langs) = extendedCountryLocales[code] ?: ("en-$code" to listOf("en-$code", "en-US", "en"))
+
+        return LocaleSpec(
+            countryCode = code,
+            countryName = localizedRuName,
+            flag = flag,
+            language = lang,
+            languages = langs,
+            timezone = geo.timezoneId.ifBlank { "UTC" },
+            timezoneOffset = geo.jsTimezoneOffsetMinutes
+        )
+    }
+
+    private fun countryCodeToFlagEmoji(code: String): String {
+        val upper = code.uppercase()
+        if (upper.length != 2 || upper.any { it !in 'A'..'Z' }) return "\uD83C\uDF10"
+        val first = Character.toChars(0x1F1E6 + (upper[0] - 'A'))
+        val second = Character.toChars(0x1F1E6 + (upper[1] - 'A'))
+        return String(first) + String(second)
+    }
+
+    private val extendedCountryLocales: Map<String, Pair<String, List<String>>> = mapOf(
+        "CH" to ("de-CH" to listOf("de-CH", "de", "fr-CH", "en")),
+        "AT" to ("de-AT" to listOf("de-AT", "de", "en")),
+        "BE" to ("nl-BE" to listOf("nl-BE", "fr-BE", "en")),
+        "ES" to ("es-ES" to listOf("es-ES", "es", "en")),
+        "IT" to ("it-IT" to listOf("it-IT", "it", "en")),
+        "PT" to ("pt-PT" to listOf("pt-PT", "pt", "en")),
+        "SE" to ("sv-SE" to listOf("sv-SE", "sv", "en")),
+        "FI" to ("fi-FI" to listOf("fi-FI", "fi", "en")),
+        "NO" to ("nb-NO" to listOf("nb-NO", "no", "en")),
+        "DK" to ("da-DK" to listOf("da-DK", "da", "en")),
+        "CZ" to ("cs-CZ" to listOf("cs-CZ", "cs", "en")),
+        "TR" to ("tr-TR" to listOf("tr-TR", "tr", "en")),
+        "RU" to ("ru-RU" to listOf("ru-RU", "ru", "en")),
+        "UA" to ("uk-UA" to listOf("uk-UA", "uk", "en")),
+        "KZ" to ("kk-KZ" to listOf("kk-KZ", "ru-KZ", "en")),
+        "AU" to ("en-AU" to listOf("en-AU", "en")),
+        "KR" to ("ko-KR" to listOf("ko-KR", "ko", "en")),
+        "IN" to ("en-IN" to listOf("en-IN", "hi-IN", "en")),
+        "MX" to ("es-MX" to listOf("es-MX", "es", "en")),
+        "AR" to ("es-AR" to listOf("es-AR", "es", "en")),
+        "AE" to ("ar-AE" to listOf("ar-AE", "en-AE", "en")),
+        "IL" to ("he-IL" to listOf("he-IL", "en-IL", "en")),
+        "HK" to ("zh-HK" to listOf("zh-HK", "en-HK", "en")),
+        "TW" to ("zh-TW" to listOf("zh-TW", "zh", "en"))
+    )
 
     fun generateNoise(): NoiseSpec {
         // Subtle canvas alpha noise between 0.003 and 0.015

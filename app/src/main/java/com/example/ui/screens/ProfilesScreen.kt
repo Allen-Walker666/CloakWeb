@@ -25,17 +25,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -47,6 +52,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,15 +77,17 @@ fun ProfilesScreen(
     state: CloakUiState,
     onSelectCountry: (String?) -> Unit,
     onGenerateProfile: () -> Unit,
+    onAutoDetectIp: () -> Unit,
     onActivateProfile: (String) -> Unit,
     onRegenerateProfile: (String) -> Unit,
+    onUpdateProxy: (String, String) -> Boolean,
     onDeleteProfile: (String) -> Unit,
     onOpenBrowser: () -> Unit,
-    onRunSelfTest: () -> Unit,
     onInspectActiveProfile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeProfile = state.activeProfile
+    var proxyDialogProfileId by remember { mutableStateOf<String?>(null) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -88,21 +98,53 @@ fun ProfilesScreen(
                 .fillMaxSize()
                 .widthIn(max = 760.dp),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item(key = "hero_banner") {
                 ActiveProfileHeroCard(
                     activeProfile = activeProfile,
+                    isDetectingIp = state.isDetectingIp,
                     onOpenBrowser = onOpenBrowser,
-                    onRunSelfTest = onRunSelfTest,
+                    onRefreshIp = onAutoDetectIp,
                     onInspect = onInspectActiveProfile
                 )
+            }
+
+            item(key = "vpn_proxy_hint") {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.profiles_vpn_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
 
             item(key = "region_generator") {
                 RegionGeneratorSection(
                     selectedCountryCode = state.selectedCountryCode,
+                    isDetectingIp = state.isDetectingIp,
                     onSelectCountry = onSelectCountry,
+                    onAutoDetectIp = onAutoDetectIp,
                     onGenerateProfile = onGenerateProfile
                 )
             }
@@ -138,9 +180,17 @@ fun ProfilesScreen(
                     ProfileSessionCard(
                         profile = profile,
                         isActive = profile.id == state.activeProfileId,
+                        isDetectingIp = state.isDetectingIp && profile.id == state.activeProfileId,
                         canDelete = state.profiles.size > 1,
                         onSelect = { onActivateProfile(profile.id) },
+                        onRefreshIp = {
+                            if (profile.id != state.activeProfileId) {
+                                onActivateProfile(profile.id)
+                            }
+                            onAutoDetectIp()
+                        },
                         onRegenerate = { onRegenerateProfile(profile.id) },
+                        onEditProxy = { proxyDialogProfileId = profile.id },
                         onDelete = { onDeleteProfile(profile.id) }
                     )
                 }
@@ -151,13 +201,26 @@ fun ProfilesScreen(
             }
         }
     }
+
+    val editingProfile = proxyDialogProfileId?.let { id ->
+        state.profiles.firstOrNull { it.id == id }
+    }
+    if (editingProfile != null) {
+        ProxyEditDialog(
+            initialProxy = editingProfile.proxyAddress,
+            proxySupported = state.proxyOverrideSupported,
+            onSave = { newProxy -> onUpdateProxy(editingProfile.id, newProxy) },
+            onDismiss = { proxyDialogProfileId = null }
+        )
+    }
 }
 
 @Composable
 private fun ActiveProfileHeroCard(
     activeProfile: DeviceProfile?,
+    isDetectingIp: Boolean,
     onOpenBrowser: () -> Unit,
-    onRunSelfTest: () -> Unit,
+    onRefreshIp: () -> Unit,
     onInspect: () -> Unit
 ) {
     Surface(
@@ -172,7 +235,7 @@ private fun ActiveProfileHeroCard(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),
-                alpha = 0.42f
+                alpha = 0.32f
             )
             Box(
                 modifier = Modifier
@@ -181,7 +244,7 @@ private fun ActiveProfileHeroCard(
                         Brush.verticalGradient(
                             colors = listOf(
                                 MaterialTheme.colorScheme.background.copy(alpha = 0.45f),
-                                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f)
+                                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f)
                             )
                         )
                     )
@@ -218,7 +281,7 @@ private fun ActiveProfileHeroCard(
                         }
                         Column {
                             Text(
-                                text = stringResource(R.string.app_name),
+                                text = stringResource(R.string.profiles_title),
                                 style = MaterialTheme.typography.titleLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -254,7 +317,7 @@ private fun ActiveProfileHeroCard(
                 if (activeProfile != null) {
                     Surface(
                         shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
+                        color = MaterialTheme.colorScheme.background.copy(alpha = 0.78f),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -263,7 +326,7 @@ private fun ActiveProfileHeroCard(
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -285,66 +348,119 @@ private fun ActiveProfileHeroCard(
                                 )
                             }
                             Text(
-                                text = "${activeProfile.locale.timezone}  •  ${activeProfile.screen.width}×${activeProfile.screen.height} @${activeProfile.screen.dpr}x  •  ${activeProfile.webgl.renderer}",
+                                text = "${activeProfile.locale.timezone}  •  ${activeProfile.locale.language}  •  ${activeProfile.screen.width}×${activeProfile.screen.height}",
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+
+                            // Detected IP & Country row with manual refresh button
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (activeProfile.detectedIp.isNotBlank()) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    }
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Public,
+                                            contentDescription = null,
+                                            tint = if (activeProfile.detectedIp.isNotBlank()) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = when {
+                                                isDetectingIp -> stringResource(R.string.profiles_auto_ip_detecting)
+                                                activeProfile.detectedIp.isNotBlank() -> {
+                                                    val countryLabel = activeProfile.detectedCountryLabel.ifBlank {
+                                                        "${activeProfile.locale.flag} ${activeProfile.locale.countryCode}"
+                                                    }
+                                                    "IP: ${activeProfile.detectedIp} • $countryLabel"
+                                                }
+                                                else -> stringResource(R.string.profiles_ip_not_detected)
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                            color = if (activeProfile.detectedIp.isNotBlank()) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = onRefreshIp,
+                                        enabled = !isDetectingIp,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .testTag("hero_refresh_ip_button")
+                                    ) {
+                                        if (isDetectingIp) {
+                                            CircularProgressIndicator(
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Sync,
+                                                contentDescription = stringResource(R.string.profiles_ip_refresh_cd),
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Button(
+                    onClick = onOpenBrowser,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("hero_open_browser_button"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
-                    Button(
-                        onClick = onRunSelfTest,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("hero_self_test_button"),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Fingerprint,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.profiles_run_self_test),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    FilledTonalButton(
-                        onClick = onOpenBrowser,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("hero_open_browser_button"),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.OpenInBrowser,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.profiles_open_browser),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.OpenInBrowser,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.profiles_open_browser),
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }
@@ -354,7 +470,9 @@ private fun ActiveProfileHeroCard(
 @Composable
 private fun RegionGeneratorSection(
     selectedCountryCode: String?,
+    isDetectingIp: Boolean,
     onSelectCountry: (String?) -> Unit,
+    onAutoDetectIp: () -> Unit,
     onGenerateProfile: () -> Unit
 ) {
     Surface(
@@ -392,15 +510,45 @@ private fun RegionGeneratorSection(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
+            }
 
-                Text(
-                    text = "AndroidProfileGenerator.generate(${selectedCountryCode?.let { "'$it'" } ?: ""})",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 8.dp)
+            // Auto-detect country by VPN / IP button
+            FilledTonalButton(
+                onClick = onAutoDetectIp,
+                enabled = !isDetectingIp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp)
+                    .height(48.dp)
+                    .testTag("auto_detect_ip_button"),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.primary
                 )
+            ) {
+                if (isDetectingIp) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.profiles_auto_ip_detecting),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.MyLocation,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.profiles_auto_ip_action),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
 
             LazyRow(
@@ -477,9 +625,12 @@ private fun RegionGeneratorSection(
 private fun ProfileSessionCard(
     profile: DeviceProfile,
     isActive: Boolean,
+    isDetectingIp: Boolean,
     canDelete: Boolean,
     onSelect: () -> Unit,
+    onRefreshIp: () -> Unit,
     onRegenerate: () -> Unit,
+    onEditProxy: () -> Unit,
     onDelete: () -> Unit
 ) {
     val borderColor by animateColorAsState(
@@ -610,6 +761,75 @@ private fun ProfileSessionCard(
                 }
             }
 
+            // Detected IP & Country badge on active profile or any profile with saved IP
+            if (isActive || profile.detectedIp.isNotBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.background.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Public,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = when {
+                                    isDetectingIp -> stringResource(R.string.profiles_auto_ip_detecting)
+                                    profile.detectedIp.isNotBlank() -> {
+                                        val label = profile.detectedCountryLabel.ifBlank {
+                                            "${profile.locale.flag} ${profile.locale.countryName}"
+                                        }
+                                        "${profile.detectedIp} • $label"
+                                    }
+                                    else -> stringResource(R.string.profiles_ip_not_detected)
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = onRefreshIp,
+                            enabled = !isDetectingIp,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("profile_refresh_ip_${profile.id}")
+                        ) {
+                            if (isDetectingIp) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Sync,
+                                    contentDescription = stringResource(R.string.profiles_ip_refresh_cd),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -631,36 +851,79 @@ private fun ProfileSessionCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = if (profile.proxyAddress.isNotBlank()) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.background.copy(alpha = 0.65f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (profile.proxyAddress.isNotBlank()) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onEditProxy)
+                        .testTag("profile_proxy_${profile.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VpnLock,
+                            contentDescription = null,
+                            tint = if (profile.proxyAddress.isNotBlank()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = profile.proxyAddress.ifBlank {
+                                stringResource(R.string.profiles_proxy_none)
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = if (profile.proxyAddress.isNotBlank()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Memory,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = "${profile.webgl.vendor} • ${profile.webgl.renderer}",
+                        text = "${profile.layers.activeCount}/8",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = if (profile.layers.activeCount == 8) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.tertiary
+                        }
                     )
                 }
-
-                Text(
-                    text = "${profile.layers.activeCount}/8",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (profile.layers.activeCount == 8) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.tertiary
-                    },
-                    modifier = Modifier.padding(start = 8.dp)
-                )
             }
         }
     }

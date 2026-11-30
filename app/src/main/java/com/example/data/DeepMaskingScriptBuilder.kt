@@ -2,13 +2,28 @@ package com.example.data
 
 object DeepMaskingScriptBuilder {
 
+    fun effectiveUserAgent(profile: DeviceProfile, desktopMode: Boolean): String {
+        return if (desktopMode) {
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${profile.chromeFull} Safari/537.36"
+        } else {
+            profile.userAgent
+        }
+    }
+
     /**
      * Builds the executable JavaScript payload injected at document-start (and page-start fallback)
      * inside the masked WebView. Serializes the profile strictly via org.json.JSONObject to avoid
      * any string injection issues.
      */
-    fun buildInjectionScript(profile: DeviceProfile): String {
-        val safeProfileJson = profile.toMaskingJson()
+    fun buildInjectionScript(profile: DeviceProfile, desktopMode: Boolean = false): String {
+        val maskingJson = profile.toMaskingJson().apply {
+            put("desktopMode", desktopMode)
+            if (desktopMode) {
+                put("userAgent", effectiveUserAgent(profile, true))
+                put("platform", "Linux x86_64")
+            }
+        }
+        val safeProfileJson = maskingJson
             .toString()
             .replace("</", "<\\/")
             .replace("\u2028", "\\u2028")
@@ -25,7 +40,7 @@ object DeepMaskingScriptBuilder {
             profile.layers.webRtcProtection
         ).joinToString("") { if (it) "1" else "0" }
         val safeGuardKey = org.json.JSONObject.quote(
-            "${profile.id}_${layerMask}_${profile.noise.canvas}_${profile.noise.rects}"
+            "${profile.id}_${layerMask}_${profile.noise.canvas}_${profile.noise.rects}_$desktopMode"
         )
 
         return """
@@ -58,32 +73,33 @@ object DeepMaskingScriptBuilder {
 
                     // 2. Подмена User-Agent Client Hints (критично для Chrome 110+)
                     if (layers.clientHints !== false) {
+                        const isDesktop = Boolean(profile.desktopMode);
                         const brands = [
                             { brand: "Chromium", version: profile.chromeMajor },
                             { brand: "Google Chrome", version: profile.chromeMajor },
                             { brand: "Not(A:Brand", version: "99" }
                         ];
                         const highEntropyResult = {
-                            architecture: "arm",
+                            architecture: isDesktop ? "x86" : "arm",
                             bitness: "64",
                             brands: brands,
                             fullVersionList: brands.map(b => ({ brand: b.brand, version: profile.chromeFull })),
-                            mobile: true,
-                            model: profile.model,
-                            platform: "Android",
-                            platformVersion: profile.androidVersion + ".0.0",
+                            mobile: !isDesktop,
+                            model: isDesktop ? "" : profile.model,
+                            platform: isDesktop ? "Linux" : "Android",
+                            platformVersion: isDesktop ? "6.6.0" : (profile.androidVersion + ".0.0"),
                             uaFullVersion: profile.chromeFull
                         };
                         if (navigator.userAgentData) {
                             define(navigator.userAgentData, 'brands', brands);
-                            define(navigator.userAgentData, 'mobile', true);
-                            define(navigator.userAgentData, 'platform', 'Android');
+                            define(navigator.userAgentData, 'mobile', !isDesktop);
+                            define(navigator.userAgentData, 'platform', isDesktop ? 'Linux' : 'Android');
                             navigator.userAgentData.getHighEntropyValues = async (hints) => highEntropyResult;
                         } else {
                             define(navigator, 'userAgentData', {
                                 brands: brands,
-                                mobile: true,
-                                platform: 'Android',
+                                mobile: !isDesktop,
+                                platform: isDesktop ? 'Linux' : 'Android',
                                 getHighEntropyValues: async (hints) => highEntropyResult
                             });
                         }
@@ -104,9 +120,13 @@ object DeepMaskingScriptBuilder {
                     if (layers.timezone !== false) {
                         const origDateTimeFormat = Intl.DateTimeFormat;
                         Intl.DateTimeFormat = function(locales, options) {
-                            const opts = Object.assign({}, options);
-                            if (!opts.timeZone) opts.timeZone = profile.locale.timezone;
-                            return new origDateTimeFormat(locales || profile.locale.language, opts);
+                            try {
+                                const opts = Object.assign({}, options);
+                                if (!opts.timeZone) opts.timeZone = profile.locale.timezone;
+                                return new origDateTimeFormat(locales || profile.locale.language, opts);
+                            } catch (e) {
+                                return new origDateTimeFormat(locales, options);
+                            }
                         };
                         Intl.DateTimeFormat.prototype = origDateTimeFormat.prototype;
                         Intl.DateTimeFormat.supportedLocalesOf = origDateTimeFormat.supportedLocalesOf;
@@ -253,21 +273,32 @@ object DeepMaskingScriptBuilder {
                                     }
                                 });
 
+                                const rawDescriptions = new WeakMap();
+
                                 const origCreateOffer = pc.createOffer.bind(pc);
                                 pc.createOffer = async function() {
                                     const offer = await origCreateOffer.apply(pc, arguments);
-                                    return sanitizeDesc(offer);
+                                    const sanitized = sanitizeDesc(offer);
+                                    if (sanitized && typeof sanitized === 'object') {
+                                        rawDescriptions.set(sanitized, offer);
+                                    }
+                                    return sanitized;
                                 };
 
                                 const origCreateAnswer = pc.createAnswer.bind(pc);
                                 pc.createAnswer = async function() {
                                     const answer = await origCreateAnswer.apply(pc, arguments);
-                                    return sanitizeDesc(answer);
+                                    const sanitized = sanitizeDesc(answer);
+                                    if (sanitized && typeof sanitized === 'object') {
+                                        rawDescriptions.set(sanitized, answer);
+                                    }
+                                    return sanitized;
                                 };
 
                                 const origSetLocal = pc.setLocalDescription.bind(pc);
                                 pc.setLocalDescription = function(desc) {
-                                    return origSetLocal(sanitizeDesc(desc));
+                                    const original = desc && rawDescriptions.get(desc);
+                                    return origSetLocal(original || desc);
                                 };
 
                                 ['localDescription', 'currentLocalDescription', 'pendingLocalDescription'].forEach((prop) => {
@@ -275,7 +306,13 @@ object DeepMaskingScriptBuilder {
                                     if (protoDesc && protoDesc.get) {
                                         Object.defineProperty(pc, prop, {
                                             configurable: true,
-                                            get: () => sanitizeDesc(protoDesc.get.call(pc))
+                                            get: () => {
+                                                try {
+                                                    return sanitizeDesc(protoDesc.get.call(pc));
+                                                } catch (e) {
+                                                    return null;
+                                                }
+                                            }
                                         });
                                     }
                                 });
@@ -675,10 +712,14 @@ $injection
   // 5. WebGL
   try {
     const glCanvas = document.createElement('canvas');
-    const gl = glCanvas.getContext('webgl2') || glCanvas.getContext('webgl');
+    glCanvas.width = 16;
+    glCanvas.height = 16;
+    const gl = glCanvas.getContext('webgl', { antialias: false, preserveDrawingBuffer: false });
     if (gl) {
       addRow('sec-webgl', 'VENDOR (37445)', gl.getParameter(37445));
       addRow('sec-webgl', 'RENDERER (37446)', gl.getParameter(37446));
+      const loseCtx = gl.getExtension('WEBGL_lose_context');
+      if (loseCtx) loseCtx.loseContext();
     } else {
       addRow('sec-webgl', 'status', 'WebGL context unavailable');
     }

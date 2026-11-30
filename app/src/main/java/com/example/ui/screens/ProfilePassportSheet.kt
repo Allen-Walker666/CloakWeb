@@ -13,7 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,7 +43,7 @@ fun ProfilePassportSheet(
     profile: DeviceProfile,
     onDismiss: () -> Unit,
     onRegenerate: () -> Unit,
-    onOpenLayers: () -> Unit
+    onOpenSettings: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -121,6 +121,16 @@ fun ProfilePassportSheet(
                     PassportRow("WebGL Renderer", profile.webgl.renderer)
                     PassportRow("Canvas / Rects шум", "${profile.noise.canvas} / +${profile.noise.rects}px")
                     PassportRow(
+                        "HTTP-прокси",
+                        profile.proxyAddress.ifBlank { stringResource(R.string.profiles_proxy_none) }
+                    )
+                    if (profile.detectedIp.isNotBlank()) {
+                        PassportRow(
+                            "Определённый IP / VPN",
+                            "${profile.detectedIp} • ${profile.detectedCountryLabel.ifBlank { profile.locale.countryCode }}"
+                        )
+                    }
+                    PassportRow(
                         "WebRTC / Debugging",
                         if (profile.layers.webRtcProtection) {
                             "ICE-перехват ON • WebView Debug OFF"
@@ -139,21 +149,21 @@ fun ProfilePassportSheet(
                 OutlinedButton(
                     onClick = {
                         onDismiss()
-                        onOpenLayers()
+                        onOpenSettings()
                     },
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
-                        .testTag("sheet_open_layers_button"),
+                        .testTag("sheet_open_settings_button"),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Tune,
+                        imageVector = Icons.Rounded.Settings,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.size(8.dp))
-                    Text(stringResource(R.string.nav_masking))
+                    Text(stringResource(R.string.nav_settings))
                 }
                 Button(
                     onClick = onRegenerate,

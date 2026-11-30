@@ -69,6 +69,9 @@ data class DeviceProfile(
     val webgl: WebGlSpec,
     val noise: NoiseSpec,
     val layers: MaskingLayers = MaskingLayers(),
+    val proxyAddress: String = "",
+    val detectedIp: String = "",
+    val detectedCountryLabel: String = "",
     val createdAtMillis: Long = System.currentTimeMillis()
 ) {
     fun toMaskingJson(): JSONObject {
@@ -134,6 +137,9 @@ data class DeviceProfile(
             put("id", id)
             put("label", label)
             put("manufacturer", manufacturer)
+            put("proxyAddress", proxyAddress)
+            put("detectedIp", detectedIp)
+            put("detectedCountryLabel", detectedCountryLabel)
             put("createdAtMillis", createdAtMillis)
             getJSONObject("locale").apply {
                 put("countryName", locale.countryName)
@@ -204,6 +210,9 @@ data class DeviceProfile(
                     } else {
                         MaskingLayers()
                     },
+                    proxyAddress = json.optString("proxyAddress", ""),
+                    detectedIp = json.optString("detectedIp", ""),
+                    detectedCountryLabel = json.optString("detectedCountryLabel", ""),
                     createdAtMillis = json.optLong("createdAtMillis", System.currentTimeMillis())
                 )
             }.getOrNull()
