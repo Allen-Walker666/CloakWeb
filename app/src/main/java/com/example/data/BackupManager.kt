@@ -43,7 +43,12 @@ object BackupManager {
                 put("themeMode", settings.themeMode.id)
                 put("accentColor", settings.accentColor.id)
                 put("uiScale", settings.uiScale.id)
+                put("startPageWallpaper", settings.startPageWallpaper.id)
+                put("wallpaperDimAlpha", settings.wallpaperDimAlpha.toDouble())
+                put("showStartClockWidget", settings.showStartClockWidget)
                 put("addressBarAtBottom", settings.addressBarAtBottom)
+                put("hideBottomNavOnWebPages", settings.hideBottomNavOnWebPages)
+                put("toolbarButtons", settings.toolbarButtons.toJson())
                 put("forceDarkWebPages", settings.forceDarkWebPages)
                 put("hideInRecents", settings.hideInRecents)
                 put("autoDetectCountryOnLaunch", settings.autoDetectCountryOnLaunch)
@@ -108,7 +113,26 @@ object BackupManager {
                 themeMode = AppThemeMode.fromId(sObj.optString("themeMode", currentSettings.themeMode.id)),
                 accentColor = AppAccentColor.fromId(sObj.optString("accentColor", currentSettings.accentColor.id)),
                 uiScale = UiScaleMode.fromId(sObj.optString("uiScale", currentSettings.uiScale.id)),
+                startPageWallpaper = StartPageWallpaper.fromId(
+                    sObj.optString("startPageWallpaper", currentSettings.startPageWallpaper.id)
+                ).let { parsedWp ->
+                    if (parsedWp == StartPageWallpaper.CUSTOM && currentSettings.customWallpaperPath.isBlank()) {
+                        StartPageWallpaper.COSMOS
+                    } else {
+                        parsedWp
+                    }
+                },
+                wallpaperDimAlpha = sObj.optDouble("wallpaperDimAlpha", currentSettings.wallpaperDimAlpha.toDouble())
+                    .toFloat().coerceIn(0f, 0.85f),
+                showStartClockWidget = sObj.optBoolean("showStartClockWidget", currentSettings.showStartClockWidget),
                 addressBarAtBottom = sObj.optBoolean("addressBarAtBottom", currentSettings.addressBarAtBottom),
+                hideBottomNavOnWebPages = sObj.optBoolean(
+                    "hideBottomNavOnWebPages",
+                    currentSettings.hideBottomNavOnWebPages
+                ),
+                toolbarButtons = sObj.optJSONObject("toolbarButtons")
+                    ?.let { ToolbarButtonConfig.fromJson(it) }
+                    ?: currentSettings.toolbarButtons,
                 forceDarkWebPages = sObj.optBoolean("forceDarkWebPages", currentSettings.forceDarkWebPages),
                 hideInRecents = sObj.optBoolean("hideInRecents", currentSettings.hideInRecents),
                 autoDetectCountryOnLaunch = sObj.optBoolean(

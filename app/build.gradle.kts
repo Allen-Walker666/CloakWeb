@@ -108,7 +108,7 @@ dependencies {
   implementation(libs.androidx.webkit)
   implementation(libs.androidx.biometric)
   implementation(libs.androidx.fragment.ktx)
-  // implementation(libs.coil.compose)
+  implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:

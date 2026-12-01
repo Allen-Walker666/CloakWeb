@@ -284,4 +284,54 @@
     <string name="ai_sheet_empty_page_text">На странице не найден текст для анализа.</string>
     <string name="masking_title">Лаборатория маскировки</string>
     <string name="masking_script_header">Скрипт подмены отпечатков</string>
+
+    <!-- Safe Page Translator Toggle -->
+    <string name="browser_menu_translate_toggle_on">Перевод страницы: Вкл</string>
+    <string name="browser_menu_translate_toggle_off">Перевод страницы: Выкл</string>
+    <string name="browser_translate_in_progress">Переводим текст страницы…</string>
+    <string name="browser_translate_done">Страница переведена на русский</string>
+    <string name="browser_translate_restored">Возвращён оригинальный текст</string>
+    <string name="browser_translate_failed">Не удалось перевести страницу</string>
+    <string name="browser_translate_empty">На странице не найден текст для перевода</string>
+
+    <!-- Address Bar Suggestions -->
+    <string name="browser_suggestions_bookmarks">Закладки</string>
+    <string name="browser_suggestions_history">История</string>
+    <string name="browser_suggestions_search">Поиск</string>
+    <string name="browser_suggestions_insert_cd">Подставить запрос</string>
+
+    <!-- Start Page Wallpapers & Tableau -->
+    <string name="settings_wallpaper_title">Фон стартового экрана</string>
+    <string name="settings_wallpaper_clean">Чистый фон</string>
+    <string name="settings_wallpaper_cosmos">Космос</string>
+    <string name="settings_wallpaper_aurora">Северное сияние</string>
+    <string name="settings_wallpaper_sunset">Закат</string>
+    <string name="settings_wallpaper_graphite">Графит</string>
+    <string name="settings_wallpaper_custom">Свои обои</string>
+    <string name="settings_wallpaper_pick_gallery">Загрузить свои обои из галереи</string>
+    <string name="settings_wallpaper_remove">Сбросить обои</string>
+    <string name="settings_wallpaper_dim_title">Затемнение фона</string>
+    <string name="settings_wallpaper_error">Не удалось загрузить изображение</string>
+    <string name="settings_start_clock_title">Часы и дата на стартовом экране</string>
+    <string name="settings_start_clock_desc">Показывать минималистичные часы над поисковой строкой на табло</string>
+    <string name="start_tile_add">Добавить</string>
+    <string name="start_tile_manage_hint">Долгое нажатие на плитку — изменить или удалить</string>
+    <string name="start_tile_edit">Изменить закладку</string>
+    <string name="start_tile_delete">Удалить с табло</string>
+
+    <!-- Toolbar Customizer & Compact Mode -->
+    <string name="settings_section_toolbar">Кнопки на панели браузера</string>
+    <string name="settings_hide_bottom_nav_title">Скрывать нижнюю навигацию на сайтах</string>
+    <string name="settings_hide_bottom_nav_desc">Прячет вкладки «Браузер / Профили / Настройки» при просмотре сайтов, оставляя компактную панель браузера</string>
+    <string name="settings_toolbar_buttons_title">Отображаемые кнопки</string>
+    <string name="settings_toolbar_btn_back">Назад</string>
+    <string name="settings_toolbar_btn_forward">Вперёд</string>
+    <string name="settings_toolbar_btn_home">Домой</string>
+    <string name="settings_toolbar_btn_ai">ИИ-помощник</string>
+    <string name="settings_toolbar_btn_bookmark">В закладки</string>
+    <string name="settings_toolbar_btn_history">История</string>
+    <string name="settings_toolbar_btn_share">Поделиться</string>
+    <string name="settings_toolbar_btn_tabs">Вкладки</string>
+    <string name="browser_menu_open_profiles">Профили устройств</string>
+    <string name="browser_menu_open_settings">Настройки браузера</string>
 </resources>

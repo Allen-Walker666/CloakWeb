@@ -85,14 +85,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.BookmarkItem
 import com.example.data.DeviceProfile
+import com.example.data.ToolbarButtonConfig
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import kotlin.math.abs
 
@@ -269,15 +270,15 @@ internal fun BrowserTopBar(
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Surface(
-            shape = MaterialTheme.shapes.medium,
+            shape = RoundedCornerShape(24.dp),
             color = if (isIncognito) {
                 MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f)
             } else {
-                MaterialTheme.colorScheme.surfaceContainer
+                MaterialTheme.colorScheme.surfaceContainerHigh
             },
             border = BorderStroke(
-                1.dp,
-                when {
+                width = if (isFocused) 1.5.dp else 1.dp,
+                color = when {
                     isFocused -> MaterialTheme.colorScheme.primary
                     isIncognito -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f)
                     else -> MaterialTheme.colorScheme.outlineVariant
@@ -290,9 +291,9 @@ internal fun BrowserTopBar(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 10.dp, end = 4.dp),
+                    .padding(start = 14.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
                     imageVector = when {
@@ -311,14 +312,14 @@ internal fun BrowserTopBar(
 
                 if (isDesktopMode && !isStartPage) {
                     Surface(
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(6.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer
                     ) {
                         Text(
                             text = stringResource(R.string.browser_desktop_badge),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                         )
                     }
                 }
@@ -338,7 +339,7 @@ internal fun BrowserTopBar(
                     }
                     BasicTextField(
                         value = addressValue,
-                        onValueChange = onAddressChange,
+                        onValueChange = { incoming -> onAddressChange(sanitizeUrlInput(incoming)) },
                         singleLine = true,
                         maxLines = 1,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -347,6 +348,8 @@ internal fun BrowserTopBar(
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Uri,
+                            autoCorrectEnabled = false,
+                            capitalization = KeyboardCapitalization.None,
                             imeAction = ImeAction.Go
                         ),
                         keyboardActions = KeyboardActions(onGo = { onSubmit() }),
@@ -400,45 +403,6 @@ internal fun BrowserTopBar(
                             contentDescription = stringResource(R.string.browser_reload_cd),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Tab counter badge button
-        Surface(
-            shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(
-                1.dp,
-                if (isIncognito) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline
-            ),
-            modifier = Modifier
-                .size(48.dp)
-                .clickable(onClick = onOpenTabs)
-                .testTag("browser_tabs_button")
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(
-                        1.5.dp,
-                        if (isIncognito) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
-                    ),
-                    modifier = Modifier.size(24.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = if (tabCount > 99) "99" else tabCount.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isIncognito) {
-                                MaterialTheme.colorScheme.tertiary
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            }
                         )
                     }
                 }
@@ -554,395 +518,18 @@ internal fun FindInPageBar(
 }
 
 @Composable
-internal fun BrowserStartPage(
-    activeProfile: DeviceProfile?,
-    isIncognito: Boolean,
-    searchEngineName: String,
-    bookmarks: List<BookmarkItem>,
-    onSearchSubmit: (String) -> Unit,
-    onOpenBookmark: (String) -> Unit,
-    onAddBookmarkClick: () -> Unit,
-    onEditBookmark: (BookmarkItem) -> Unit,
-    onRemoveBookmark: (String) -> Unit,
-    onOpenHistory: () -> Unit,
-    onOpenProfileSheet: () -> Unit
-) {
-    var query by remember { mutableStateOf(TextFieldValue("")) }
-
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 700.dp)
-                .padding(horizontal = 20.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (isIncognito) {
-                                    MaterialTheme.colorScheme.tertiaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Shield,
-                            contentDescription = null,
-                            tint = if (isIncognito) {
-                                MaterialTheme.colorScheme.tertiary
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                    Text(
-                        text = if (isIncognito) {
-                            stringResource(R.string.browser_incognito_title)
-                        } else {
-                            stringResource(R.string.app_name)
-                        },
-                        style = if (isIncognito) {
-                            MaterialTheme.typography.headlineSmall
-                        } else {
-                            MaterialTheme.typography.displaySmall
-                        },
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-
-                if (isIncognito) {
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = stringResource(R.string.browser_incognito_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                        )
-                    }
-                }
-
-                if (activeProfile != null) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                            .clickable(onClick = onOpenProfileSheet)
-                            .testTag("start_profile_chip")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "${activeProfile.locale.flag} ${activeProfile.label}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            if (activeProfile.proxyAddress.isNotBlank()) {
-                                Text(
-                                    text = "• Proxy",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(
-                    1.dp,
-                    if (isIncognito) {
-                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
-                    } else {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                    }
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = if (isIncognito) {
-                            MaterialTheme.colorScheme.tertiary
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        }
-                    )
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (query.text.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.browser_search_hint_format, searchEngineName),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Uri,
-                                imeAction = ImeAction.Search
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onSearch = {
-                                    if (query.text.isNotBlank()) {
-                                        onSearchSubmit(query.text)
-                                        query = TextFieldValue("")
-                                    }
-                                }
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("start_page_search_input")
-                        )
-                    }
-                    if (query.text.isNotBlank()) {
-                        IconButton(
-                            onClick = {
-                                onSearchSubmit(query.text)
-                                query = TextFieldValue("")
-                            },
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("start_page_search_submit")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                contentDescription = stringResource(R.string.browser_forward_cd),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.browser_bookmarks_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FilledTonalButton(
-                        onClick = onAddBookmarkClick,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .height(36.dp)
-                            .testTag("start_add_bookmark_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = stringResource(R.string.browser_bookmarks_add),
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                    FilledTonalButton(
-                        onClick = onOpenHistory,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .height(36.dp)
-                            .testTag("start_history_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.History,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = stringResource(R.string.history_title),
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            if (bookmarks.isEmpty()) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = stringResource(R.string.browser_bookmarks_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(20.dp)
-                    )
-                }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 104.dp),
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 12.dp)
-                ) {
-                    items(items = bookmarks, key = { it.id }) { bookmark ->
-                        BookmarkTile(
-                            bookmark = bookmark,
-                            onClick = { onOpenBookmark(bookmark.url) },
-                            onEdit = { onEditBookmark(bookmark) },
-                            onRemove = { onRemoveBookmark(bookmark.id) }
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BookmarkTile(
-    bookmark: BookmarkItem,
-    onClick: () -> Unit,
-    onEdit: () -> Unit,
-    onRemove: () -> Unit
-) {
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .testTag("bookmark_tile_${bookmark.id}")
-    ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val initial = bookmark.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "W"
-                    Text(
-                        text = initial,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Text(
-                    text = bookmark.title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center
-                )
-            }
-            IconButton(
-                onClick = onEdit,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .size(28.dp)
-                    .testTag("bookmark_edit_${bookmark.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Edit,
-                    contentDescription = stringResource(R.string.browser_bookmark_edit_cd),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    modifier = Modifier.size(13.dp)
-                )
-            }
-            IconButton(
-                onClick = onRemove,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .size(28.dp)
-                    .testTag("bookmark_delete_${bookmark.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = stringResource(R.string.history_delete_item_cd),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
 internal fun BrowserToolbar(
+    toolbarConfig: ToolbarButtonConfig,
     canGoBack: Boolean,
     canGoForward: Boolean,
     isStartPage: Boolean,
+    isIncognito: Boolean,
     showPageActions: Boolean,
     isBookmarked: Boolean,
     isDesktopMode: Boolean,
+    isPageTranslated: Boolean,
+    isPageTranslating: Boolean,
+    tabCount: Int,
     aiEnabled: Boolean,
     appLockEnabled: Boolean,
     activeProfile: DeviceProfile?,
@@ -952,8 +539,11 @@ internal fun BrowserToolbar(
     onToggleBookmark: () -> Unit,
     onOpenAiSheet: () -> Unit,
     onHistory: () -> Unit,
+    onOpenTabs: () -> Unit,
     onOpenProfileSheet: () -> Unit,
-    onTranslateRu: () -> Unit,
+    onOpenProfilesTab: () -> Unit,
+    onOpenSettingsTab: () -> Unit,
+    onToggleTranslateRu: () -> Unit,
     onToggleReaderMode: () -> Unit,
     onFindInPage: () -> Unit,
     onSharePage: () -> Unit,
@@ -971,11 +561,11 @@ internal fun BrowserToolbar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 2.dp, vertical = 2.dp),
+                .padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (toolbarConfig.showBack) {
                 IconButton(
                     onClick = onBack,
                     enabled = canGoBack,
@@ -988,6 +578,9 @@ internal fun BrowserToolbar(
                         contentDescription = stringResource(R.string.browser_back_cd)
                     )
                 }
+            }
+
+            if (toolbarConfig.showForward) {
                 IconButton(
                     onClick = onForward,
                     enabled = canGoForward,
@@ -1000,6 +593,9 @@ internal fun BrowserToolbar(
                         contentDescription = stringResource(R.string.browser_forward_cd)
                     )
                 }
+            }
+
+            if (toolbarConfig.showHome) {
                 IconButton(
                     onClick = onHome,
                     modifier = Modifier
@@ -1013,60 +609,41 @@ internal fun BrowserToolbar(
                 }
             }
 
-            if (activeProfile != null) {
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            if (toolbarConfig.showAi && aiEnabled) {
+                IconButton(
+                    onClick = onOpenAiSheet,
                     modifier = Modifier
-                        .weight(1f, fill = false)
-                        .padding(horizontal = 2.dp)
-                        .clickable(onClick = onOpenProfileSheet)
-                        .testTag("browser_bottom_profile_pill")
+                        .minimumInteractiveComponentSize()
+                        .testTag("browser_ai_button")
                 ) {
-                    Text(
-                        text = "${activeProfile.locale.flag} ${activeProfile.locale.countryCode}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = stringResource(R.string.browser_ai_cd),
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (aiEnabled) {
-                    IconButton(
-                        onClick = onOpenAiSheet,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("browser_ai_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = stringResource(R.string.browser_ai_cd),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
+            if (toolbarConfig.showBookmark && showPageActions) {
+                IconButton(
+                    onClick = onToggleBookmark,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("browser_toolbar_bookmark_button")
+                ) {
+                    Icon(
+                        imageVector = if (isBookmarked) Icons.Rounded.Star else Icons.Outlined.StarBorder,
+                        contentDescription = stringResource(R.string.browser_bookmark_cd),
+                        tint = if (isBookmarked) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
                 }
-                if (showPageActions) {
-                    IconButton(
-                        onClick = onToggleBookmark,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("browser_toolbar_bookmark_button")
-                    ) {
-                        Icon(
-                            imageVector = if (isBookmarked) Icons.Rounded.Star else Icons.Outlined.StarBorder,
-                            contentDescription = stringResource(R.string.browser_bookmark_cd),
-                            tint = if (isBookmarked) {
-                                MaterialTheme.colorScheme.tertiary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-                }
+            }
+
+            if (toolbarConfig.showHistory) {
                 IconButton(
                     onClick = onHistory,
                     modifier = Modifier
@@ -1079,140 +656,264 @@ internal fun BrowserToolbar(
                         tint = MaterialTheme.colorScheme.secondary
                     )
                 }
+            }
 
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("browser_menu_button")
+            if (toolbarConfig.showShare && showPageActions) {
+                IconButton(
+                    onClick = onSharePage,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("browser_toolbar_share_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = stringResource(R.string.browser_menu_share),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (toolbarConfig.showTabs) {
+                IconButton(
+                    onClick = onOpenTabs,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("browser_tabs_button")
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            1.5.dp,
+                            if (isIncognito) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.size(24.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = stringResource(R.string.browser_menu_cd),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (tabCount > 99) "99" else tabCount.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isIncognito) {
+                                    MaterialTheme.colorScheme.tertiary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                }
+                            )
+                        }
                     }
+                }
+            }
 
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.browser_menu_reader_mode)) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.ChromeReaderMode, contentDescription = null)
-                            },
-                            enabled = showPageActions,
-                            onClick = {
-                                menuExpanded = false
-                                onToggleReaderMode()
-                            },
-                            modifier = Modifier.testTag("browser_menu_reader_mode")
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.browser_menu_translate_ru)) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Translate, contentDescription = null)
-                            },
-                            enabled = showPageActions,
-                            onClick = {
-                                menuExpanded = false
-                                onTranslateRu()
-                            },
-                            modifier = Modifier.testTag("browser_menu_translate_ru")
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.browser_menu_find_in_page)) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.FindInPage, contentDescription = null)
-                            },
-                            enabled = !isStartPage,
-                            onClick = {
-                                menuExpanded = false
-                                onFindInPage()
-                            },
-                            modifier = Modifier.testTag("browser_menu_find")
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.browser_menu_share)) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Share, contentDescription = null)
-                            },
-                            enabled = showPageActions,
-                            onClick = {
-                                menuExpanded = false
-                                onSharePage()
-                            },
-                            modifier = Modifier.testTag("browser_menu_share")
-                        )
+            if (activeProfile != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .clickable(onClick = onOpenProfileSheet)
+                        .testTag("browser_bottom_profile_pill")
+                ) {
+                    Text(
+                        text = activeProfile.locale.flag,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("browser_menu_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = stringResource(R.string.browser_menu_cd),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = when {
+                                    isPageTranslating -> stringResource(R.string.browser_translate_in_progress)
+                                    isPageTranslated -> stringResource(R.string.browser_menu_translate_toggle_on)
+                                    else -> stringResource(R.string.browser_menu_translate_toggle_off)
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Translate,
+                                contentDescription = null,
+                                tint = if (isPageTranslated) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        },
+                        trailingIcon = if (isPageTranslated) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        enabled = showPageActions && !isPageTranslating,
+                        onClick = {
+                            menuExpanded = false
+                            onToggleTranslateRu()
+                        },
+                        modifier = Modifier.testTag("browser_menu_translate_ru")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_menu_reader_mode)) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.ChromeReaderMode, contentDescription = null)
+                        },
+                        enabled = showPageActions,
+                        onClick = {
+                            menuExpanded = false
+                            onToggleReaderMode()
+                        },
+                        modifier = Modifier.testTag("browser_menu_reader_mode")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_menu_find_in_page)) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.FindInPage, contentDescription = null)
+                        },
+                        enabled = !isStartPage,
+                        onClick = {
+                            menuExpanded = false
+                            onFindInPage()
+                        },
+                        modifier = Modifier.testTag("browser_menu_find")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_menu_share)) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Share, contentDescription = null)
+                        },
+                        enabled = showPageActions,
+                        onClick = {
+                            menuExpanded = false
+                            onSharePage()
+                        },
+                        modifier = Modifier.testTag("browser_menu_share")
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_menu_new_tab)) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Add, contentDescription = null)
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onNewTab()
+                        },
+                        modifier = Modifier.testTag("browser_menu_new_tab")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_menu_new_incognito_tab)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.VisibilityOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onNewIncognitoTab()
+                        },
+                        modifier = Modifier.testTag("browser_menu_new_incognito")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.history_title)) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.History, contentDescription = null)
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onHistory()
+                        },
+                        modifier = Modifier.testTag("browser_menu_history")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_menu_desktop_mode)) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.DesktopWindows, contentDescription = null)
+                        },
+                        trailingIcon = if (isDesktopMode) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleDesktopMode()
+                        },
+                        modifier = Modifier.testTag("browser_menu_desktop")
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_menu_open_profiles)) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Shield, contentDescription = null)
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenProfilesTab()
+                        },
+                        modifier = Modifier.testTag("browser_menu_profiles")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_menu_open_settings)) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Edit, contentDescription = null)
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenSettingsTab()
+                        },
+                        modifier = Modifier.testTag("browser_menu_settings")
+                    )
+                    if (appLockEnabled) {
                         HorizontalDivider()
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.browser_menu_new_tab)) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Add, contentDescription = null)
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onNewTab()
-                            },
-                            modifier = Modifier.testTag("browser_menu_new_tab")
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.browser_menu_new_incognito_tab)) },
+                            text = { Text(stringResource(R.string.browser_menu_lock_now)) },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Rounded.VisibilityOff,
+                                    imageVector = Icons.Rounded.Lock,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.tertiary
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                             },
                             onClick = {
                                 menuExpanded = false
-                                onNewIncognitoTab()
+                                onLockApp()
                             },
-                            modifier = Modifier.testTag("browser_menu_new_incognito")
+                            modifier = Modifier.testTag("browser_menu_lock")
                         )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.browser_menu_desktop_mode)) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.DesktopWindows, contentDescription = null)
-                            },
-                            trailingIcon = if (isDesktopMode) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onToggleDesktopMode()
-                            },
-                            modifier = Modifier.testTag("browser_menu_desktop")
-                        )
-                        if (appLockEnabled) {
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.browser_menu_lock_now)) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Lock,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onLockApp()
-                                },
-                                modifier = Modifier.testTag("browser_menu_lock")
-                            )
-                        }
                     }
                 }
             }

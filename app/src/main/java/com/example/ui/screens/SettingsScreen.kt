@@ -31,28 +31,39 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DataObject
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Tab
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -97,6 +108,8 @@ import com.example.data.BrowserSettings
 import com.example.data.DeepMaskingScriptBuilder
 import com.example.data.DeviceProfile
 import com.example.data.SearchEngine
+import com.example.data.StartPageWallpaper
+import com.example.data.ToolbarButtonType
 import com.example.data.UiScaleMode
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.accentSwatchColor
@@ -119,7 +132,14 @@ fun SettingsScreen(
     onThemeModeChange: (AppThemeMode) -> Unit,
     onAccentColorChange: (AppAccentColor) -> Unit,
     onUiScaleChange: (UiScaleMode) -> Unit,
+    onWallpaperChange: (StartPageWallpaper) -> Unit,
+    onPickCustomWallpaper: () -> Unit,
+    onClearCustomWallpaper: () -> Unit,
+    onWallpaperDimChange: (Float) -> Unit,
+    onShowStartClockChange: (Boolean) -> Unit,
     onAddressBarBottomChange: (Boolean) -> Unit,
+    onHideBottomNavOnWebChange: (Boolean) -> Unit,
+    onToggleToolbarButton: (ToolbarButtonType, Boolean) -> Unit,
     onForceDarkWebChange: (Boolean) -> Unit,
     onHideInRecentsChange: (Boolean) -> Unit,
     onAutoDetectCountryOnLaunchChange: (Boolean) -> Unit,
@@ -453,6 +473,186 @@ fun SettingsScreen(
                 }
             }
 
+            item(key = "setting_start_wallpaper") {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Wallpaper,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_wallpaper_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val options = buildList {
+                                add(StartPageWallpaper.CLEAN)
+                                add(StartPageWallpaper.COSMOS)
+                                add(StartPageWallpaper.AURORA)
+                                add(StartPageWallpaper.SUNSET)
+                                add(StartPageWallpaper.GRAPHITE)
+                                if (settings.customWallpaperPath.isNotBlank()) {
+                                    add(StartPageWallpaper.CUSTOM)
+                                }
+                            }
+                            options.forEach { wp ->
+                                val labelRes = when (wp) {
+                                    StartPageWallpaper.CLEAN -> R.string.settings_wallpaper_clean
+                                    StartPageWallpaper.COSMOS -> R.string.settings_wallpaper_cosmos
+                                    StartPageWallpaper.AURORA -> R.string.settings_wallpaper_aurora
+                                    StartPageWallpaper.SUNSET -> R.string.settings_wallpaper_sunset
+                                    StartPageWallpaper.GRAPHITE -> R.string.settings_wallpaper_graphite
+                                    StartPageWallpaper.CUSTOM -> R.string.settings_wallpaper_custom
+                                }
+                                FilterChip(
+                                    selected = settings.startPageWallpaper == wp,
+                                    onClick = { onWallpaperChange(wp) },
+                                    leadingIcon = {
+                                        if (wp == StartPageWallpaper.CUSTOM) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Image,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clip(CircleShape)
+                                                    .background(wallpaperPreviewBrush(wp, isDark))
+                                                    .border(
+                                                        1.dp,
+                                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
+                                                        CircleShape
+                                                    )
+                                            )
+                                        }
+                                    },
+                                    label = { Text(stringResource(labelRes)) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.primary
+                                    ),
+                                    modifier = Modifier.testTag("wallpaper_${wp.id}")
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilledTonalButton(
+                                onClick = onPickCustomWallpaper,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("settings_pick_wallpaper_button"),
+                                contentPadding = PaddingValues(horizontal = 12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Image,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.settings_wallpaper_pick_gallery),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (settings.customWallpaperPath.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = onClearCustomWallpaper,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("settings_clear_wallpaper_button"),
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = stringResource(R.string.settings_wallpaper_remove),
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(visible = settings.startPageWallpaper != StartPageWallpaper.CLEAN) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_wallpaper_dim_title),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "${(settings.wallpaperDimAlpha * 100).roundToInt()}%",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontFamily = JetBrainsMonoFontFamily
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Slider(
+                                    value = settings.wallpaperDimAlpha,
+                                    onValueChange = onWallpaperDimChange,
+                                    valueRange = 0f..0.85f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = MaterialTheme.colorScheme.primary,
+                                        activeTrackColor = MaterialTheme.colorScheme.primary
+                                    ),
+                                    modifier = Modifier.testTag("slider_wallpaper_dim")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "setting_start_clock") {
+                SettingToggleCard(
+                    title = stringResource(R.string.settings_start_clock_title),
+                    description = stringResource(R.string.settings_start_clock_desc),
+                    checked = settings.showStartClockWidget,
+                    testTag = "switch_setting_start_clock",
+                    onCheckedChange = onShowStartClockChange
+                )
+            }
+
             item(key = "setting_bottom_address_bar") {
                 SettingToggleCard(
                     title = stringResource(R.string.settings_bottom_bar_title),
@@ -471,6 +671,117 @@ fun SettingsScreen(
                     testTag = "switch_setting_force_dark_web",
                     onCheckedChange = onForceDarkWebChange
                 )
+            }
+
+            // ---- Section 1.5: Browser Toolbar Customizer ----
+            item(key = "section_toolbar") {
+                Text(
+                    text = stringResource(R.string.settings_section_toolbar),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+
+            item(key = "setting_hide_bottom_nav") {
+                SettingToggleCard(
+                    title = stringResource(R.string.settings_hide_bottom_nav_title),
+                    description = stringResource(R.string.settings_hide_bottom_nav_desc),
+                    checked = settings.hideBottomNavOnWebPages,
+                    testTag = "switch_setting_hide_bottom_nav",
+                    onCheckedChange = onHideBottomNavOnWebChange
+                )
+            }
+
+            item(key = "setting_toolbar_buttons") {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_toolbar_buttons_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ToolbarButtonType.entries.forEach { btn ->
+                                val selected = settings.toolbarButtons.isEnabled(btn)
+                                val labelRes = when (btn) {
+                                    ToolbarButtonType.BACK -> R.string.settings_toolbar_btn_back
+                                    ToolbarButtonType.FORWARD -> R.string.settings_toolbar_btn_forward
+                                    ToolbarButtonType.HOME -> R.string.settings_toolbar_btn_home
+                                    ToolbarButtonType.AI -> R.string.settings_toolbar_btn_ai
+                                    ToolbarButtonType.BOOKMARK -> R.string.settings_toolbar_btn_bookmark
+                                    ToolbarButtonType.HISTORY -> R.string.settings_toolbar_btn_history
+                                    ToolbarButtonType.SHARE -> R.string.settings_toolbar_btn_share
+                                    ToolbarButtonType.TABS -> R.string.settings_toolbar_btn_tabs
+                                }
+                                val icon = when (btn) {
+                                    ToolbarButtonType.BACK -> Icons.AutoMirrored.Rounded.ArrowBack
+                                    ToolbarButtonType.FORWARD -> Icons.AutoMirrored.Rounded.ArrowForward
+                                    ToolbarButtonType.HOME -> Icons.Rounded.Home
+                                    ToolbarButtonType.AI -> Icons.Rounded.AutoAwesome
+                                    ToolbarButtonType.BOOKMARK -> Icons.Rounded.Star
+                                    ToolbarButtonType.HISTORY -> Icons.Rounded.History
+                                    ToolbarButtonType.SHARE -> Icons.Rounded.Share
+                                    ToolbarButtonType.TABS -> Icons.Rounded.Tab
+                                }
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onToggleToolbarButton(btn, !selected) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    trailingIcon = if (selected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    label = { Text(stringResource(labelRes)) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.primary,
+                                        selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTrailingIconColor = MaterialTheme.colorScheme.primary
+                                    ),
+                                    modifier = Modifier.testTag("toolbar_btn_${btn.id}")
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // ---- Section 2: General Browser Settings ----

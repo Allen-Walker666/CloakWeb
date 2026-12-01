@@ -26,7 +26,10 @@ import com.example.data.NoiseSpec
 import com.example.data.ProfileStore
 import com.example.data.ProxyHelper
 import com.example.data.SearchEngine
+import com.example.data.StartPageWallpaper
+import com.example.data.ToolbarButtonType
 import com.example.data.UiScaleMode
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -885,6 +888,57 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSearchEngine(engine: SearchEngine) {
         updateSettings { it.copy(searchEngine = engine) }
+    }
+
+    fun setStartPageWallpaper(wallpaper: StartPageWallpaper) {
+        updateSettings { it.copy(startPageWallpaper = wallpaper) }
+    }
+
+    fun setCustomWallpaperFromFile(filePath: String) {
+        val oldPath = _uiState.value.settings.customWallpaperPath
+        if (oldPath.isNotBlank() && oldPath != filePath) {
+            runCatching { File(oldPath).delete() }
+        }
+        updateSettings {
+            it.copy(
+                startPageWallpaper = StartPageWallpaper.CUSTOM,
+                customWallpaperPath = filePath
+            )
+        }
+        _uiState.update { it.copy(snackbarMessage = "Обои стартового экрана обновлены") }
+    }
+
+    fun clearCustomWallpaper() {
+        val oldPath = _uiState.value.settings.customWallpaperPath
+        if (oldPath.isNotBlank()) {
+            runCatching { File(oldPath).delete() }
+        }
+        updateSettings {
+            it.copy(
+                startPageWallpaper = StartPageWallpaper.COSMOS,
+                customWallpaperPath = ""
+            )
+        }
+        _uiState.update { it.copy(snackbarMessage = "Пользовательские обои удалены") }
+    }
+
+    fun setWallpaperDimAlpha(alpha: Float) {
+        val clamped = alpha.coerceIn(0f, 0.85f)
+        updateSettings { it.copy(wallpaperDimAlpha = clamped) }
+    }
+
+    fun setShowStartClockWidget(show: Boolean) {
+        updateSettings { it.copy(showStartClockWidget = show) }
+    }
+
+    fun setHideBottomNavOnWebPages(hide: Boolean) {
+        updateSettings { it.copy(hideBottomNavOnWebPages = hide) }
+    }
+
+    fun toggleToolbarButton(button: ToolbarButtonType, enabled: Boolean) {
+        updateSettings {
+            it.copy(toolbarButtons = it.toolbarButtons.withToggle(button, enabled))
+        }
     }
 
     fun setDesktopMode(enabled: Boolean) {

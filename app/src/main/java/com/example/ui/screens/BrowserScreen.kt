@@ -73,6 +73,8 @@ import androidx.webkit.ScriptHandler
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.rememberCoroutineScope
 import com.example.MainActivity
 import com.example.R
 import com.example.data.AdBlockFilter
@@ -80,8 +82,10 @@ import com.example.data.BookmarkItem
 import com.example.data.BrowserSettings
 import com.example.data.DeepMaskingScriptBuilder
 import com.example.data.DeviceProfile
+import com.example.data.PageTranslatorEngine
 import com.example.ui.theme.isCloakDarkTheme
 import com.example.viewmodel.CloakUiState
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
@@ -212,132 +216,6 @@ private fun buildReaderModeJs(isDark: Boolean): String {
     """.trimIndent()
 }
 
-private fun buildGoogleTranslateWidgetJs(): String = """
-    (function() {
-      try {
-        var setGoogTransCookie = function() {
-          var host = window.location.hostname || '';
-          document.cookie = 'googtrans=/auto/ru; path=/';
-          if (host && host.indexOf('.') !== -1 && !/^\d+(\.\d+)*$/.test(host)) {
-            document.cookie = 'googtrans=/auto/ru; path=/; domain=.' + host;
-            var parts = host.split('.');
-            if (parts.length > 2) {
-              document.cookie = 'googtrans=/auto/ru; path=/; domain=.' + parts.slice(-2).join('.');
-            }
-          }
-        };
-
-        var ensureStyles = function() {
-          if (document.getElementById('cloakweb_gt_style')) return;
-          var style = document.createElement('style');
-          style.id = 'cloakweb_gt_style';
-          style.textContent =
-            'iframe.goog-te-banner-frame, .goog-te-banner-frame, .VIpgJd-ZVi9od-ORHb-OEVmcd, .skiptranslate > iframe { display: none !important; visibility: hidden !important; height: 0 !important; }' +
-            'body { top: 0px !important; position: static !important; }' +
-            '#cloakweb_google_translate_el { position: fixed !important; bottom: 0 !important; right: 0 !important; width: 1px !important; height: 1px !important; overflow: hidden !important; opacity: 0 !important; pointer-events: none !important; z-index: -1 !important; }';
-          (document.head || document.documentElement).appendChild(style);
-        };
-
-        var ensureContainer = function() {
-          var el = document.getElementById('cloakweb_google_translate_el');
-          if (!el) {
-            el = document.createElement('div');
-            el.id = 'cloakweb_google_translate_el';
-            el.className = 'notranslate';
-            el.setAttribute('translate', 'no');
-            (document.body || document.documentElement).appendChild(el);
-          }
-          return el;
-        };
-
-        var triggerSelectRu = function() {
-          var combo = document.querySelector('select.goog-te-combo');
-          if (!combo) return false;
-          var hasRu = false;
-          for (var i = 0; i < combo.options.length; i++) {
-            if (combo.options[i].value === 'ru') {
-              hasRu = true;
-              break;
-            }
-          }
-          if (!hasRu) return false;
-          combo.value = 'ru';
-          try {
-            combo.dispatchEvent(new Event('change', { bubbles: true }));
-          } catch (_) {
-            var ev = document.createEvent('HTMLEvents');
-            ev.initEvent('change', true, true);
-            combo.dispatchEvent(ev);
-          }
-          return true;
-        };
-
-        var startPollingRu = function() {
-          if (window.__cloakGtPollTimer) {
-            clearInterval(window.__cloakGtPollTimer);
-            window.__cloakGtPollTimer = null;
-          }
-          if (triggerSelectRu()) return;
-          var attempts = 0;
-          window.__cloakGtPollTimer = setInterval(function() {
-            attempts++;
-            if (triggerSelectRu() || attempts >= 40) {
-              clearInterval(window.__cloakGtPollTimer);
-              window.__cloakGtPollTimer = null;
-            }
-          }, 250);
-        };
-
-        setGoogTransCookie();
-        ensureStyles();
-        ensureContainer();
-
-        if (triggerSelectRu()) {
-          return 'retriggered';
-        }
-
-        window.__cloakGoogleTranslateInit = function() {
-          try {
-            ensureContainer();
-            if (window.google && window.google.translate && window.google.translate.TranslateElement) {
-              var container = document.getElementById('cloakweb_google_translate_el');
-              if (container && container.childElementCount === 0) {
-                new window.google.translate.TranslateElement({
-                  pageLanguage: 'auto',
-                  includedLanguages: 'ru',
-                  autoDisplay: false
-                }, 'cloakweb_google_translate_el');
-              }
-              startPollingRu();
-            }
-          } catch (_) {}
-        };
-
-        if (window.google && window.google.translate && window.google.translate.TranslateElement) {
-          window.__cloakGoogleTranslateInit();
-          return 'initialized';
-        }
-
-        var existingScript = document.getElementById('cloakweb_gt_script');
-        if (existingScript) {
-          startPollingRu();
-          return 'pending';
-        }
-
-        var script = document.createElement('script');
-        script.id = 'cloakweb_gt_script';
-        script.type = 'text/javascript';
-        script.async = true;
-        script.src = 'https://translate.google.com/translate_a/element.js?cb=__cloakGoogleTranslateInit';
-        (document.head || document.documentElement).appendChild(script);
-        startPollingRu();
-        return 'injected';
-      } catch (e) {
-        return 'error:' + (e && e.message ? e.message : String(e));
-      }
-    })();
-""".trimIndent()
-
 @SuppressLint("SetJavaScriptEnabled")
 @Suppress("DEPRECATION")
 @Composable
@@ -358,6 +236,7 @@ fun BrowserScreen(
     onOpenTabsSheet: () -> Unit,
     onOpenHistorySheet: () -> Unit,
     onOpenProfileSheet: () -> Unit,
+    onOpenProfilesTab: () -> Unit,
     onOpenSettings: () -> Unit,
     onLockApp: () -> Unit,
     onFullscreenChanged: (Boolean) -> Unit,
@@ -371,6 +250,7 @@ fun BrowserScreen(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val coroutineScope = rememberCoroutineScope()
     val surfaceBgArgb = MaterialTheme.colorScheme.background.toArgb()
     val isDarkTheme = isCloakDarkTheme(state.settings.themeMode)
     val activeProfile = state.activeProfile
@@ -381,13 +261,21 @@ fun BrowserScreen(
     val shareChooserTitle = stringResource(R.string.browser_share_chooser)
     val linkCopiedMsg = stringResource(R.string.browser_link_copied)
     val readerEnabledMsg = stringResource(R.string.browser_reader_mode_enabled)
-    val translateStartedMsg = stringResource(R.string.browser_translate_started)
+    val translateInProgressMsg = stringResource(R.string.browser_translate_in_progress)
+    val translateDoneMsg = stringResource(R.string.browser_translate_done)
+    val translateRestoredMsg = stringResource(R.string.browser_translate_restored)
+    val translateFailedMsg = stringResource(R.string.browser_translate_failed)
+    val translateEmptyMsg = stringResource(R.string.browser_translate_empty)
     val incognitoWipedMsg = stringResource(R.string.browser_incognito_wiped)
 
     var showAddBookmarkDialog by remember { mutableStateOf(false) }
     var editingBookmark by remember { mutableStateOf<BookmarkItem?>(null) }
     var contextMenuTarget by remember { mutableStateOf<WebContextTarget?>(null) }
     var showAiSheet by remember { mutableStateOf(false) }
+
+    // Safe DOM-preserving translation state per tab
+    val translatedTabs = remember { mutableStateMapOf<String, Boolean>() }
+    var translatingTabId by remember { mutableStateOf<String?>(null) }
 
     // Fullscreen video state
     var customView by remember { mutableStateOf<View?>(null) }
@@ -909,6 +797,10 @@ fun BrowserScreen(
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                translatedTabs[tabId] = false
+                if (translatingTabId == tabId) {
+                    translatingTabId = null
+                }
                 val profile = currentProfile
                 if (!docStartSupported && currentSettings.javaScriptEnabled && view != null && profile != null) {
                     val js = DeepMaskingScriptBuilder.buildInjectionScript(
@@ -1204,14 +1096,72 @@ fun BrowserScreen(
         }
     }
 
-    fun triggerTranslateToRussian() {
+    suspend fun evaluateJsAsync(webView: WebView, script: String): String =
+        suspendCancellableCoroutine { cont ->
+            webView.post {
+                runCatching {
+                    webView.evaluateJavascript(script) { raw ->
+                        if (cont.isActive) {
+                            cont.resume(decodeJsStringResult(raw))
+                        }
+                    }
+                }.onFailure {
+                    if (cont.isActive) cont.resume("")
+                }
+            }
+        }
+
+    fun toggleTranslateToRussian() {
+        val tabId = activeTab.id
         if (!isHttpOrHttps(activeTab.url)) return
-        val holder = webViewPool[activeTab.id]?.takeIf { !it.destroyed.get() } ?: return
-        runCatching {
-            holder.webView.evaluateJavascript(buildGoogleTranslateWidgetJs()) { raw ->
-                val result = decodeJsStringResult(raw)
-                if (!result.startsWith("error:")) {
-                    onShowMessage(translateStartedMsg)
+        val holder = webViewPool[tabId]?.takeIf { !it.destroyed.get() } ?: return
+        if (translatingTabId == tabId) return
+
+        val currentlyTranslated = translatedTabs[tabId] == true
+        if (currentlyTranslated) {
+            runCatching {
+                holder.webView.evaluateJavascript(PageTranslatorEngine.buildRestoreOriginalJs()) { raw ->
+                    val status = decodeJsStringResult(raw)
+                    translatedTabs[tabId] = false
+                    if (status == "reload") {
+                        runCatching { holder.webView.reload() }
+                    }
+                    onShowMessage(translateRestoredMsg)
+                }
+            }
+            return
+        }
+
+        translatingTabId = tabId
+        onShowMessage(translateInProgressMsg)
+        coroutineScope.launch {
+            try {
+                val extractedRaw = evaluateJsAsync(holder.webView, PageTranslatorEngine.buildExtractTextNodesJs())
+                val segments = PageTranslatorEngine.parseExtractedSegments(extractedRaw)
+                if (segments.isEmpty()) {
+                    onShowMessage(translateEmptyMsg)
+                    return@launch
+                }
+                val result = PageTranslatorEngine.translateSegmentsToRussian(segments, state.settings)
+                result.onSuccess { translatedMap ->
+                    if (translatedMap.isEmpty()) {
+                        onShowMessage(translateEmptyMsg)
+                    } else if (!holder.destroyed.get()) {
+                        val applyScript = PageTranslatorEngine.buildApplyTranslationsJs(translatedMap)
+                        val appliedCount = evaluateJsAsync(holder.webView, applyScript).toIntOrNull() ?: 0
+                        if (appliedCount > 0) {
+                            translatedTabs[tabId] = true
+                            onShowMessage(translateDoneMsg)
+                        } else {
+                            onShowMessage(translateFailedMsg)
+                        }
+                    }
+                }.onFailure {
+                    onShowMessage(translateFailedMsg)
+                }
+            } finally {
+                if (translatingTabId == tabId) {
+                    translatingTabId = null
                 }
             }
         }
@@ -1318,11 +1268,12 @@ fun BrowserScreen(
             ) {
                 when {
                     activeTab.isStartPage -> {
-                        BrowserStartPage(
+                        StartPageTableau(
                             activeProfile = activeProfile,
                             isIncognito = activeTab.isIncognito,
-                            searchEngineName = state.settings.searchEngine.displayName,
+                            settings = state.settings,
                             bookmarks = state.bookmarks,
+                            history = state.history,
                             onSearchSubmit = { query ->
                                 focusManager.clearFocus()
                                 onNavigateInput(query)
@@ -1364,6 +1315,29 @@ fun BrowserScreen(
                         }
                     }
                 }
+
+                // Live address bar suggestions dropdown (Bookmarks + History + Google Suggest + .com/.ru/.ai)
+                if (isAddressBarFocused) {
+                    AddressSuggestionsPanel(
+                        query = addressFieldValue.text,
+                        bookmarks = state.bookmarks,
+                        history = state.history,
+                        onSelectSuggestion = { chosen ->
+                            focusManager.clearFocus()
+                            isAddressBarFocused = false
+                            onNavigateInput(chosen)
+                        },
+                        onInsertText = { text ->
+                            addressFieldValue = TextFieldValue(text, TextRange(text.length))
+                        },
+                        onAppendToken = { token ->
+                            addressFieldValue = appendQuickUrlToken(addressFieldValue, token)
+                        },
+                        modifier = Modifier
+                            .align(if (addressBarAtBottom) Alignment.BottomCenter else Alignment.TopCenter)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
             }
 
             AnimatedVisibility(
@@ -1403,12 +1377,17 @@ fun BrowserScreen(
                     }
 
                     BrowserToolbar(
+                        toolbarConfig = state.settings.toolbarButtons,
                         canGoBack = !activeTab.isStartPage && activeTab.canGoBack,
                         canGoForward = !activeTab.isStartPage && activeTab.canGoForward,
                         isStartPage = activeTab.isStartPage,
+                        isIncognito = activeTab.isIncognito,
                         showPageActions = showPageActions,
                         isBookmarked = state.isCurrentUrlBookmarked,
-                        isDesktopMode = state.settings.desktopMode,
+                        isDesktopMode = state.settings.desktopMode || activeProfile?.isDesktop == true,
+                        isPageTranslated = translatedTabs[activeTab.id] == true,
+                        isPageTranslating = translatingTabId == activeTab.id,
+                        tabCount = state.tabs.size,
                         aiEnabled = state.settings.aiEnabled,
                         appLockEnabled = state.settings.appLockEnabled,
                         activeProfile = activeProfile,
@@ -1428,8 +1407,11 @@ fun BrowserScreen(
                         onToggleBookmark = onToggleBookmark,
                         onOpenAiSheet = { showAiSheet = true },
                         onHistory = onOpenHistorySheet,
+                        onOpenTabs = onOpenTabsSheet,
                         onOpenProfileSheet = onOpenProfileSheet,
-                        onTranslateRu = { triggerTranslateToRussian() },
+                        onOpenProfilesTab = onOpenProfilesTab,
+                        onOpenSettingsTab = onOpenSettings,
+                        onToggleTranslateRu = { toggleTranslateToRussian() },
                         onToggleReaderMode = { triggerReaderMode() },
                         onFindInPage = {
                             barsVisible = true

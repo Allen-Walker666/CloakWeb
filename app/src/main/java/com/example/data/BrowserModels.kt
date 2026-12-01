@@ -80,11 +80,102 @@ enum class AiModelOption(
     }
 }
 
+enum class StartPageWallpaper(val id: String) {
+    CLEAN("clean"),
+    COSMOS("cosmos"),
+    AURORA("aurora"),
+    SUNSET("sunset"),
+    GRAPHITE("graphite"),
+    CUSTOM("custom");
+
+    companion object {
+        fun fromId(id: String?): StartPageWallpaper =
+            entries.firstOrNull { it.id == id } ?: COSMOS
+    }
+}
+
+enum class ToolbarButtonType(val id: String) {
+    BACK("back"),
+    FORWARD("forward"),
+    HOME("home"),
+    AI("ai"),
+    BOOKMARK("bookmark"),
+    HISTORY("history"),
+    SHARE("share"),
+    TABS("tabs")
+}
+
+data class ToolbarButtonConfig(
+    val showBack: Boolean = true,
+    val showForward: Boolean = true,
+    val showHome: Boolean = true,
+    val showAi: Boolean = true,
+    val showBookmark: Boolean = true,
+    val showHistory: Boolean = false,
+    val showShare: Boolean = false,
+    val showTabs: Boolean = true
+) {
+    fun isEnabled(type: ToolbarButtonType): Boolean = when (type) {
+        ToolbarButtonType.BACK -> showBack
+        ToolbarButtonType.FORWARD -> showForward
+        ToolbarButtonType.HOME -> showHome
+        ToolbarButtonType.AI -> showAi
+        ToolbarButtonType.BOOKMARK -> showBookmark
+        ToolbarButtonType.HISTORY -> showHistory
+        ToolbarButtonType.SHARE -> showShare
+        ToolbarButtonType.TABS -> showTabs
+    }
+
+    fun withToggle(type: ToolbarButtonType, enabled: Boolean): ToolbarButtonConfig = when (type) {
+        ToolbarButtonType.BACK -> copy(showBack = enabled)
+        ToolbarButtonType.FORWARD -> copy(showForward = enabled)
+        ToolbarButtonType.HOME -> copy(showHome = enabled)
+        ToolbarButtonType.AI -> copy(showAi = enabled)
+        ToolbarButtonType.BOOKMARK -> copy(showBookmark = enabled)
+        ToolbarButtonType.HISTORY -> copy(showHistory = enabled)
+        ToolbarButtonType.SHARE -> copy(showShare = enabled)
+        ToolbarButtonType.TABS -> copy(showTabs = enabled)
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("showBack", showBack)
+        put("showForward", showForward)
+        put("showHome", showHome)
+        put("showAi", showAi)
+        put("showBookmark", showBookmark)
+        put("showHistory", showHistory)
+        put("showShare", showShare)
+        put("showTabs", showTabs)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject?): ToolbarButtonConfig {
+            if (obj == null) return ToolbarButtonConfig()
+            return ToolbarButtonConfig(
+                showBack = obj.optBoolean("showBack", true),
+                showForward = obj.optBoolean("showForward", true),
+                showHome = obj.optBoolean("showHome", true),
+                showAi = obj.optBoolean("showAi", true),
+                showBookmark = obj.optBoolean("showBookmark", true),
+                showHistory = obj.optBoolean("showHistory", false),
+                showShare = obj.optBoolean("showShare", false),
+                showTabs = obj.optBoolean("showTabs", true)
+            )
+        }
+    }
+}
+
 data class BrowserSettings(
     val themeMode: AppThemeMode = AppThemeMode.DARK_EMERALD,
     val accentColor: AppAccentColor = AppAccentColor.EMERALD,
     val uiScale: UiScaleMode = UiScaleMode.STANDARD,
+    val startPageWallpaper: StartPageWallpaper = StartPageWallpaper.COSMOS,
+    val customWallpaperPath: String = "",
+    val wallpaperDimAlpha: Float = 0.45f,
+    val showStartClockWidget: Boolean = true,
     val addressBarAtBottom: Boolean = false,
+    val hideBottomNavOnWebPages: Boolean = true,
+    val toolbarButtons: ToolbarButtonConfig = ToolbarButtonConfig(),
     val forceDarkWebPages: Boolean = false,
     val hideInRecents: Boolean = false,
     val autoDetectCountryOnLaunch: Boolean = false,

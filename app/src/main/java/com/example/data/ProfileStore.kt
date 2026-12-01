@@ -5,11 +5,13 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.cloakDataStore: DataStore<Preferences> by preferencesDataStore(name = "cloakweb_profiles")
 
@@ -32,7 +34,13 @@ class ProfileStore(private val context: Context) {
     private val themeModeKey = stringPreferencesKey("settings_theme_mode")
     private val accentColorKey = stringPreferencesKey("settings_accent_color")
     private val uiScaleKey = stringPreferencesKey("settings_ui_scale")
+    private val startWallpaperKey = stringPreferencesKey("settings_start_wallpaper")
+    private val customWallpaperPathKey = stringPreferencesKey("settings_custom_wallpaper_path")
+    private val wallpaperDimAlphaKey = floatPreferencesKey("settings_wallpaper_dim_alpha")
+    private val showStartClockKey = booleanPreferencesKey("settings_show_start_clock")
     private val addressBarBottomKey = booleanPreferencesKey("settings_address_bar_bottom")
+    private val hideBottomNavWebKey = booleanPreferencesKey("settings_hide_bottom_nav_web")
+    private val toolbarButtonsKey = stringPreferencesKey("settings_toolbar_buttons_json")
     private val forceDarkWebKey = booleanPreferencesKey("settings_force_dark_web")
     private val hideInRecentsKey = booleanPreferencesKey("settings_hide_in_recents")
     private val autoDetectCountryKey = booleanPreferencesKey("settings_auto_detect_country")
@@ -55,11 +63,21 @@ class ProfileStore(private val context: Context) {
 
     suspend fun loadState(): PersistedCloakState {
         val prefs = context.cloakDataStore.data.first()
+        val parsedToolbar = prefs[toolbarButtonsKey]?.let { raw ->
+            runCatching { ToolbarButtonConfig.fromJson(JSONObject(raw)) }.getOrNull()
+        } ?: ToolbarButtonConfig()
+
         val settings = BrowserSettings(
             themeMode = AppThemeMode.fromId(prefs[themeModeKey]),
             accentColor = AppAccentColor.fromId(prefs[accentColorKey]),
             uiScale = UiScaleMode.fromId(prefs[uiScaleKey]),
+            startPageWallpaper = StartPageWallpaper.fromId(prefs[startWallpaperKey]),
+            customWallpaperPath = prefs[customWallpaperPathKey] ?: "",
+            wallpaperDimAlpha = (prefs[wallpaperDimAlphaKey] ?: 0.45f).coerceIn(0f, 0.85f),
+            showStartClockWidget = prefs[showStartClockKey] ?: true,
             addressBarAtBottom = prefs[addressBarBottomKey] ?: false,
+            hideBottomNavOnWebPages = prefs[hideBottomNavWebKey] ?: true,
+            toolbarButtons = parsedToolbar,
             forceDarkWebPages = prefs[forceDarkWebKey] ?: false,
             hideInRecents = prefs[hideInRecentsKey] ?: false,
             autoDetectCountryOnLaunch = prefs[autoDetectCountryKey] ?: false,
@@ -140,7 +158,13 @@ class ProfileStore(private val context: Context) {
             prefs[themeModeKey] = settings.themeMode.id
             prefs[accentColorKey] = settings.accentColor.id
             prefs[uiScaleKey] = settings.uiScale.id
+            prefs[startWallpaperKey] = settings.startPageWallpaper.id
+            prefs[customWallpaperPathKey] = settings.customWallpaperPath
+            prefs[wallpaperDimAlphaKey] = settings.wallpaperDimAlpha
+            prefs[showStartClockKey] = settings.showStartClockWidget
             prefs[addressBarBottomKey] = settings.addressBarAtBottom
+            prefs[hideBottomNavWebKey] = settings.hideBottomNavOnWebPages
+            prefs[toolbarButtonsKey] = settings.toolbarButtons.toJson().toString()
             prefs[forceDarkWebKey] = settings.forceDarkWebPages
             prefs[hideInRecentsKey] = settings.hideInRecents
             prefs[autoDetectCountryKey] = settings.autoDetectCountryOnLaunch

@@ -150,390 +150,463 @@ object DeepMaskingScriptBuilder {
 
         return """
             (function() {
-                const guardKey = $safeGuardKey;
-                if (window.__cloakDeepMaskingId === guardKey) {
-                    return;
-                }
-                window.__cloakDeepMaskingId = guardKey;
-
-                function applyDeepMasking(profile) {
-                    const layers = profile.layers || {};
-                    const isDesktop = Boolean(profile.desktopMode);
-                    const define = (obj, prop, val) => {
-                        try {
-                            Object.defineProperty(obj, prop, { get: () => val, configurable: true });
-                        } catch (e) {}
-                    };
-
-                    // 1. Navigator и локаль
-                    if (layers.navigatorAndLocale !== false) {
-                        define(navigator, 'userAgent', profile.userAgent);
-                        define(navigator, 'platform', profile.platform);
-                        define(navigator, 'hardwareConcurrency', profile.cores);
-                        if (profile.browserFamily === 'safari' || profile.browserFamily === 'firefox') {
-                            try {
-                                Object.defineProperty(Navigator.prototype, 'deviceMemory', { get: () => undefined, configurable: true });
-                            } catch (e) {}
-                        } else {
-                            define(navigator, 'deviceMemory', profile.memory);
-                        }
-                        define(navigator, 'language', profile.locale.language);
-                        define(navigator, 'languages', Object.freeze(profile.locale.languages));
-                        define(navigator, 'webdriver', false);
-                        define(navigator, 'maxTouchPoints', isDesktop ? 0 : (profile.maxTouchPoints || 5));
+                try {
+                    const guardKey = $safeGuardKey;
+                    if (window.__cloakDeepMaskingId === guardKey) {
+                        return;
+                    }
+                    try {
+                        Object.defineProperty(window, '__cloakDeepMaskingId', {
+                            value: guardKey,
+                            writable: true,
+                            configurable: true
+                        });
+                    } catch (e) {
+                        window.__cloakDeepMaskingId = guardKey;
                     }
 
-                    // 2. Подмена User-Agent Client Hints (Chromium vs Safari/Firefox/iOS)
-                    if (layers.clientHints !== false) {
-                        if (!profile.supportsClientHints) {
-                            // Safari, iOS/iPadOS WebKit, and Firefox do not expose navigator.userAgentData
+                    function applyDeepMasking(profile) {
+                        const layers = profile.layers || {};
+                        const isDesktop = Boolean(profile.desktopMode);
+
+                        const define = (obj, prop, val) => {
+                            if (!obj) return;
                             try {
-                                Object.defineProperty(Navigator.prototype, 'userAgentData', {
-                                    get: () => undefined,
+                                Object.defineProperty(obj, prop, {
+                                    get: () => val,
+                                    configurable: true,
+                                    enumerable: true
+                                });
+                            } catch (e) {}
+                        };
+
+                        const defineMethod = (obj, prop, fn) => {
+                            if (!obj) return;
+                            try {
+                                Object.defineProperty(obj, prop, {
+                                    value: fn,
+                                    writable: true,
                                     configurable: true
                                 });
-                            } catch (e) {}
-                            try {
-                                Object.defineProperty(navigator, 'userAgentData', {
-                                    get: () => undefined,
-                                    configurable: true
-                                });
-                            } catch (e) {}
-                        } else {
-                            const major = profile.browserMajor || profile.chromeMajor || "133";
-                            const full = profile.browserFull || profile.chromeFull || "133.0.6943.137";
-                            const primaryBrand = profile.browserFamily === 'edge'
-                                ? 'Microsoft Edge'
-                                : (profile.browserFamily === 'samsung_internet' ? 'Samsung Internet' : 'Google Chrome');
-                            const brands = [
-                                { brand: "Chromium", version: major },
-                                { brand: primaryBrand, version: major },
-                                { brand: "Not(A:Brand", version: "99" }
-                            ];
-                            const chPlatform = profile.chPlatform || (isDesktop ? "Windows" : "Android");
-                            const highEntropyResult = {
-                                architecture: profile.architecture || (isDesktop ? "x86" : "arm"),
-                                bitness: "64",
-                                brands: brands,
-                                fullVersionList: brands.map(b => ({ brand: b.brand, version: full })),
-                                mobile: !isDesktop,
-                                model: isDesktop ? "" : profile.model,
-                                platform: chPlatform,
-                                platformVersion: profile.platformVersion || (isDesktop ? "15.0.0" : (profile.androidVersion + ".0.0")),
-                                uaFullVersion: full
-                            };
-                            if (navigator.userAgentData) {
-                                define(navigator.userAgentData, 'brands', brands);
-                                define(navigator.userAgentData, 'mobile', !isDesktop);
-                                define(navigator.userAgentData, 'platform', chPlatform);
-                                navigator.userAgentData.getHighEntropyValues = async (hints) => highEntropyResult;
-                            } else {
-                                define(navigator, 'userAgentData', {
-                                    brands: brands,
-                                    mobile: !isDesktop,
-                                    platform: chPlatform,
-                                    getHighEntropyValues: async (hints) => highEntropyResult
-                                });
-                            }
-                        }
-                    }
-
-                    // 3. Экран, DPR и десктопный viewport / CSS media
-                    if (layers.screenAndDpr !== false) {
-                        const availH = isDesktop ? Math.max(600, profile.screen.height - 40) : profile.screen.height;
-                        define(screen, 'width', profile.screen.width);
-                        define(screen, 'height', profile.screen.height);
-                        define(screen, 'availWidth', profile.screen.width);
-                        define(screen, 'availHeight', availH);
-                        define(screen, 'colorDepth', 24);
-                        define(screen, 'pixelDepth', 24);
-                        define(window, 'devicePixelRatio', profile.screen.dpr);
-
-                        if (isDesktop) {
-                            const targetInnerW = profile.viewportWidth || 1280;
-                            const targetInnerH = profile.viewportHeight || 800;
-                            define(window, 'outerWidth', profile.screen.width);
-                            define(window, 'outerHeight', availH);
-                            define(window, 'innerWidth', targetInnerW);
-                            define(window, 'innerHeight', targetInnerH);
-
-                            // Patch matchMedia so pointer/hover & desktop min-width queries match a real PC
-                            if (typeof window.matchMedia === 'function') {
-                                const origMatchMedia = window.matchMedia.bind(window);
-                                window.matchMedia = function(query) {
-                                    const mql = origMatchMedia(query);
-                                    try {
-                                        const q = String(query || '').toLowerCase();
-                                        let override = null;
-                                        if (/\(pointer\s*:\s*fine\)|\(any-pointer\s*:\s*fine\)|\(hover\s*:\s*hover\)|\(any-hover\s*:\s*hover\)/.test(q)) {
-                                            override = true;
-                                        } else if (/\(pointer\s*:\s*coarse\)|\(any-pointer\s*:\s*coarse\)|\(hover\s*:\s*none\)|\(any-hover\s*:\s*none\)/.test(q)) {
-                                            override = false;
-                                        } else {
-                                            const maxW = q.match(/max-width\s*:\s*(\d+(?:\.\d+)?)px/);
-                                            const minW = q.match(/min-width\s*:\s*(\d+(?:\.\d+)?)px/);
-                                            if (maxW && !minW) {
-                                                override = targetInnerW <= parseFloat(maxW[1]);
-                                            } else if (minW && !maxW) {
-                                                override = targetInnerW >= parseFloat(minW[1]);
-                                            }
-                                        }
-                                        if (override !== null) {
-                                            return Object.create(mql, {
-                                                matches: { get: () => override },
-                                                media: { get: () => query }
-                                            });
-                                        }
-                                    } catch (e) {}
-                                    return mql;
-                                };
-                            }
-
-                            // Enforce a 1280px desktop layout viewport so CSS @media switches to desktop UI
-                            const enforceDesktopViewport = () => {
-                                try {
-                                    const head = document.head || document.documentElement;
-                                    if (!head) return;
-                                    let meta = document.querySelector('meta[name="viewport"]');
-                                    if (!meta) {
-                                        meta = document.createElement('meta');
-                                        meta.setAttribute('name', 'viewport');
-                                        head.appendChild(meta);
-                                    }
-                                    meta.setAttribute('content', 'width=' + targetInnerW + ', initial-scale=0.5, user-scalable=yes');
-                                } catch (e) {}
-                            };
-                            if (document.readyState === 'loading') {
-                                document.addEventListener('DOMContentLoaded', enforceDesktopViewport, { once: true });
-                            } else {
-                                enforceDesktopViewport();
-                            }
-                        }
-                    }
-
-                    // 4. Часовой пояс (Intl + Date)
-                    if (layers.timezone !== false) {
-                        const origDateTimeFormat = Intl.DateTimeFormat;
-                        Intl.DateTimeFormat = function(locales, options) {
-                            try {
-                                const opts = Object.assign({}, options);
-                                if (!opts.timeZone) opts.timeZone = profile.locale.timezone;
-                                return new origDateTimeFormat(locales || profile.locale.language, opts);
                             } catch (e) {
-                                return new origDateTimeFormat(locales, options);
+                                try { obj[prop] = fn; } catch (_) {}
                             }
                         };
-                        Intl.DateTimeFormat.prototype = origDateTimeFormat.prototype;
-                        Intl.DateTimeFormat.supportedLocalesOf = origDateTimeFormat.supportedLocalesOf;
-                        Date.prototype.getTimezoneOffset = function() {
-                            return profile.locale.timezoneOffset;
-                        };
-                    }
 
-                    // 5. WebGL (GPU)
-                    if (layers.webGl !== false) {
-                        const patchWebGL = (proto) => {
-                            if (!proto) return;
-                            const origGetParam = proto.getParameter;
-                            proto.getParameter = function(param) {
-                                if (param === 37445) return profile.webgl.vendor;
-                                if (param === 37446) return profile.webgl.renderer;
-                                return origGetParam.apply(this, arguments);
-                            };
-                        };
-                        patchWebGL(window.WebGLRenderingContext && window.WebGLRenderingContext.prototype);
-                        patchWebGL(window.WebGL2RenderingContext && window.WebGL2RenderingContext.prototype);
-                    }
-
-                    // 6. Canvas (шум)
-                    if (layers.canvasNoise !== false) {
-                        const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
-                        HTMLCanvasElement.prototype.toDataURL = function() {
+                        // 1. Navigator и локаль
+                        if (layers.navigatorAndLocale !== false) {
                             try {
-                                const ctx = this.getContext('2d');
-                                if (ctx) {
-                                    ctx.fillStyle = 'rgba(254, 254, 254, ' + profile.noise.canvas + ')';
-                                    ctx.fillRect(0, 0, 1, 1);
+                                define(navigator, 'userAgent', profile.userAgent);
+                                define(navigator, 'platform', profile.platform);
+                                define(navigator, 'hardwareConcurrency', profile.cores);
+                                if (profile.browserFamily === 'safari' || profile.browserFamily === 'firefox') {
+                                    try {
+                                        Object.defineProperty(Navigator.prototype, 'deviceMemory', {
+                                            get: () => undefined,
+                                            configurable: true
+                                        });
+                                    } catch (e) {}
+                                    define(navigator, 'deviceMemory', undefined);
+                                } else {
+                                    define(navigator, 'deviceMemory', profile.memory);
+                                }
+                                define(navigator, 'language', profile.locale.language);
+                                define(navigator, 'languages', Object.freeze(Array.isArray(profile.locale.languages) ? profile.locale.languages.slice() : [profile.locale.language]));
+                                define(navigator, 'webdriver', false);
+                                define(navigator, 'maxTouchPoints', isDesktop ? 0 : (profile.maxTouchPoints || 5));
+                            } catch (e) {}
+                        }
+
+                        // 2. Подмена User-Agent Client Hints (Chromium vs Safari/Firefox/iOS)
+                        if (layers.clientHints !== false) {
+                            try {
+                                if (!profile.supportsClientHints) {
+                                    try {
+                                        Object.defineProperty(Navigator.prototype, 'userAgentData', {
+                                            get: () => undefined,
+                                            configurable: true
+                                        });
+                                    } catch (e) {}
+                                    define(navigator, 'userAgentData', undefined);
+                                } else {
+                                    const major = profile.browserMajor || profile.chromeMajor || "133";
+                                    const full = profile.browserFull || profile.chromeFull || "133.0.6943.137";
+                                    const primaryBrand = profile.browserFamily === 'edge'
+                                        ? 'Microsoft Edge'
+                                        : (profile.browserFamily === 'samsung_internet' ? 'Samsung Internet' : 'Google Chrome');
+                                    const brands = [
+                                        { brand: "Chromium", version: major },
+                                        { brand: primaryBrand, version: major },
+                                        { brand: "Not(A:Brand", version: "99" }
+                                    ];
+                                    const chPlatform = profile.chPlatform || (isDesktop ? "Windows" : "Android");
+                                    const highEntropyResult = {
+                                        architecture: profile.architecture || (isDesktop ? "x86" : "arm"),
+                                        bitness: "64",
+                                        brands: brands,
+                                        fullVersionList: brands.map(b => ({ brand: b.brand, version: full })),
+                                        mobile: !isDesktop,
+                                        model: isDesktop ? "" : profile.model,
+                                        platform: chPlatform,
+                                        platformVersion: profile.platformVersion || (isDesktop ? "15.0.0" : (profile.androidVersion + ".0.0")),
+                                        uaFullVersion: full
+                                    };
+                                    const uaDataProxy = {
+                                        brands: brands,
+                                        mobile: !isDesktop,
+                                        platform: chPlatform,
+                                        getHighEntropyValues: async (hints) => Object.assign({}, highEntropyResult),
+                                        toJSON: () => ({ brands: brands, mobile: !isDesktop, platform: chPlatform })
+                                    };
+                                    if (navigator.userAgentData) {
+                                        define(navigator.userAgentData, 'brands', brands);
+                                        define(navigator.userAgentData, 'mobile', !isDesktop);
+                                        define(navigator.userAgentData, 'platform', chPlatform);
+                                        defineMethod(navigator.userAgentData, 'getHighEntropyValues', async (hints) => Object.assign({}, highEntropyResult));
+                                    } else {
+                                        define(navigator, 'userAgentData', uaDataProxy);
+                                    }
                                 }
                             } catch (e) {}
-                            return origToDataURL.apply(this, arguments);
-                        };
-                    }
+                        }
 
-                    // 7. ClientRects (микро-сдвиг геометрии DOM-элементов)
-                    if (layers.clientRects !== false) {
-                        const origGetClientRects = Element.prototype.getClientRects;
-                        Element.prototype.getClientRects = function() {
-                            const rects = origGetClientRects.apply(this, arguments);
-                            const out = [];
-                            for (let i = 0; i < rects.length; i++) {
-                                const r = rects[i];
-                                const dx = profile.noise.rects;
-                                const nx = r.x + dx;
-                                const ny = r.y + dx;
-                                out.push({
-                                    x: nx,
-                                    y: ny,
-                                    left: r.left + dx,
-                                    top: r.top + dx,
-                                    right: r.right + dx,
-                                    bottom: r.bottom + dx,
-                                    width: r.width,
-                                    height: r.height,
-                                    toJSON: () => ({
-                                        x: nx, y: ny,
-                                        left: r.left + dx, top: r.top + dx,
-                                        right: r.right + dx, bottom: r.bottom + dx,
-                                        width: r.width, height: r.height
-                                    })
-                                });
-                            }
-                            out.item = (idx) => out[idx] || null;
-                            return out;
-                        };
-                    }
+                        // 3. Экран, DPR и десктопный viewport / CSS media
+                        if (layers.screenAndDpr !== false) {
+                            try {
+                                const availH = isDesktop ? Math.max(600, profile.screen.height - 40) : profile.screen.height;
+                                define(screen, 'width', profile.screen.width);
+                                define(screen, 'height', profile.screen.height);
+                                define(screen, 'availWidth', profile.screen.width);
+                                define(screen, 'availHeight', availH);
+                                define(screen, 'colorDepth', 24);
+                                define(screen, 'pixelDepth', 24);
+                                define(window, 'devicePixelRatio', profile.screen.dpr);
 
-                    // 8. WebRTC защита от утечки IP (перехват RTCPeerConnection ICE-кандидатов и SDP)
-                    if (layers.webRtcProtection !== false) {
-                        const ipRegex = /(?:\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-f0-9]{1,4}:){2,7}[a-f0-9]{1,4}|\.local\b)/i;
-                        const sanitizeSdp = (sdp) => {
-                            if (typeof sdp !== 'string') return sdp;
-                            return sdp
-                                .split(/\r?\n/)
-                                .filter((line) => !line.startsWith('a=candidate:'))
-                                .map((line) => {
-                                    if (line.startsWith('c=IN IP4 ')) return 'c=IN IP4 0.0.0.0';
-                                    if (line.startsWith('c=IN IP6 ')) return 'c=IN IP6 ::';
-                                    if (line.startsWith('o=')) return line.replace(ipRegex, '0.0.0.0');
-                                    return line;
-                                })
-                                .join('\r\n');
-                        };
-                        const sanitizeDesc = (desc) => {
-                            if (!desc || typeof desc.sdp !== 'string') return desc;
-                            return { type: desc.type, sdp: sanitizeSdp(desc.sdp) };
-                        };
-                        const hasSensitiveCandidate = (candidate) => {
-                            if (!candidate) return false;
-                            const raw = String(candidate.candidate || '');
-                            const addr = String(candidate.address || '');
-                            return (
-                                ipRegex.test(raw) ||
-                                ipRegex.test(addr) ||
-                                /\btyp\s+(host|srflx|prflx|relay)\b/i.test(raw)
-                            );
-                        };
-                        const wrapPeerConnection = (OrigPC) => {
-                            if (!OrigPC || OrigPC.__cloakWebRtcProtected) return OrigPC;
-                            const MaskedPC = function(config, constraints) {
-                                const safeConfig = Object.assign({}, config || {}, {
-                                    iceServers: [],
-                                    iceTransportPolicy: 'relay'
-                                });
-                                const pc = constraints !== undefined
-                                    ? new OrigPC(safeConfig, constraints)
-                                    : new OrigPC(safeConfig);
+                                if (isDesktop) {
+                                    const targetInnerW = profile.viewportWidth || 1280;
+                                    const targetInnerH = profile.viewportHeight || 800;
+                                    define(window, 'outerWidth', profile.screen.width);
+                                    define(window, 'outerHeight', availH);
+                                    define(window, 'innerWidth', targetInnerW);
+                                    define(window, 'innerHeight', targetInnerH);
 
-                                const origAddListener = pc.addEventListener.bind(pc);
-                                pc.addEventListener = function(type, listener, options) {
-                                    if (type === 'icecandidate' && typeof listener === 'function') {
-                                        const filtered = function(event) {
-                                            if (event && event.candidate && hasSensitiveCandidate(event.candidate)) {
-                                                return;
-                                            }
-                                            return listener.call(this, event);
-                                        };
-                                        return origAddListener(type, filtered, options);
-                                    }
-                                    return origAddListener(type, listener, options);
-                                };
-
-                                let userOnIceCandidate = null;
-                                let iceListenerBound = false;
-                                Object.defineProperty(pc, 'onicecandidate', {
-                                    configurable: true,
-                                    get: () => userOnIceCandidate,
-                                    set: (fn) => {
-                                        userOnIceCandidate = typeof fn === 'function' ? fn : null;
-                                        if (!iceListenerBound) {
-                                            iceListenerBound = true;
-                                            origAddListener('icecandidate', (event) => {
-                                                if (!userOnIceCandidate) return;
-                                                if (event && event.candidate && hasSensitiveCandidate(event.candidate)) {
-                                                    return;
+                                    // Safe Proxy wrapper for matchMedia: prevents Illegal invocation on addEventListener/addListener in React/Next.js
+                                    if (typeof window.matchMedia === 'function' && typeof Proxy === 'function') {
+                                        const origMatchMedia = window.matchMedia.bind(window);
+                                        defineMethod(window, 'matchMedia', function(query) {
+                                            const mql = origMatchMedia(query);
+                                            try {
+                                                const q = String(query || '').toLowerCase();
+                                                let override = null;
+                                                if (/\(pointer\s*:\s*fine\)|\(any-pointer\s*:\s*fine\)|\(hover\s*:\s*hover\)|\(any-hover\s*:\s*hover\)/.test(q)) {
+                                                    override = true;
+                                                } else if (/\(pointer\s*:\s*coarse\)|\(any-pointer\s*:\s*coarse\)|\(hover\s*:\s*none\)|\(any-hover\s*:\s*none\)/.test(q)) {
+                                                    override = false;
+                                                } else {
+                                                    const maxW = q.match(/max-width\s*:\s*(\d+(?:\.\d+)?)px/);
+                                                    const minW = q.match(/min-width\s*:\s*(\d+(?:\.\d+)?)px/);
+                                                    if (maxW && !minW) {
+                                                        override = targetInnerW <= parseFloat(maxW[1]);
+                                                    } else if (minW && !maxW) {
+                                                        override = targetInnerW >= parseFloat(minW[1]);
+                                                    }
                                                 }
-                                                userOnIceCandidate.call(pc, event);
-                                            });
-                                        }
-                                    }
-                                });
-
-                                const rawDescriptions = new WeakMap();
-
-                                const origCreateOffer = pc.createOffer.bind(pc);
-                                pc.createOffer = async function() {
-                                    const offer = await origCreateOffer.apply(pc, arguments);
-                                    const sanitized = sanitizeDesc(offer);
-                                    if (sanitized && typeof sanitized === 'object') {
-                                        rawDescriptions.set(sanitized, offer);
-                                    }
-                                    return sanitized;
-                                };
-
-                                const origCreateAnswer = pc.createAnswer.bind(pc);
-                                pc.createAnswer = async function() {
-                                    const answer = await origCreateAnswer.apply(pc, arguments);
-                                    const sanitized = sanitizeDesc(answer);
-                                    if (sanitized && typeof sanitized === 'object') {
-                                        rawDescriptions.set(sanitized, answer);
-                                    }
-                                    return sanitized;
-                                };
-
-                                const origSetLocal = pc.setLocalDescription.bind(pc);
-                                pc.setLocalDescription = function(desc) {
-                                    const original = desc && rawDescriptions.get(desc);
-                                    return origSetLocal(original || desc);
-                                };
-
-                                ['localDescription', 'currentLocalDescription', 'pendingLocalDescription'].forEach((prop) => {
-                                    const protoDesc = Object.getOwnPropertyDescriptor(OrigPC.prototype, prop);
-                                    if (protoDesc && protoDesc.get) {
-                                        Object.defineProperty(pc, prop, {
-                                            configurable: true,
-                                            get: () => {
-                                                try {
-                                                    return sanitizeDesc(protoDesc.get.call(pc));
-                                                } catch (e) {
-                                                    return null;
+                                                if (override !== null) {
+                                                    return new Proxy(mql, {
+                                                        get(target, prop) {
+                                                            if (prop === 'matches') return override;
+                                                            if (prop === 'media') return query;
+                                                            const value = Reflect.get(target, prop, target);
+                                                            return typeof value === 'function' ? value.bind(target) : value;
+                                                        }
+                                                    });
                                                 }
-                                            }
+                                            } catch (e) {}
+                                            return mql;
                                         });
                                     }
+
+                                    // Enforce a 1280px desktop layout viewport so CSS @media switches to desktop UI
+                                    const enforceDesktopViewport = () => {
+                                        try {
+                                            const head = document.head || document.documentElement;
+                                            if (!head) return;
+                                            let meta = document.querySelector('meta[name="viewport"]');
+                                            if (!meta) {
+                                                meta = document.createElement('meta');
+                                                meta.setAttribute('name', 'viewport');
+                                                head.appendChild(meta);
+                                            }
+                                            meta.setAttribute('content', 'width=' + targetInnerW + ', initial-scale=0.5, user-scalable=yes');
+                                        } catch (e) {}
+                                    };
+                                    if (document.readyState === 'loading') {
+                                        document.addEventListener('DOMContentLoaded', enforceDesktopViewport, { once: true });
+                                    } else {
+                                        enforceDesktopViewport();
+                                    }
+                                }
+                            } catch (e) {}
+                        }
+
+                        // 4. Часовой пояс (Intl + Date)
+                        if (layers.timezone !== false) {
+                            try {
+                                const origDateTimeFormat = Intl.DateTimeFormat;
+                                if (typeof origDateTimeFormat === 'function') {
+                                    const PatchedDTF = function(locales, options) {
+                                        try {
+                                            const opts = options ? Object.assign({}, options) : {};
+                                            if (!opts.timeZone) opts.timeZone = profile.locale.timezone;
+                                            return new origDateTimeFormat(locales || profile.locale.language, opts);
+                                        } catch (e) {
+                                            return new origDateTimeFormat(locales, options);
+                                        }
+                                    };
+                                    try {
+                                        PatchedDTF.prototype = origDateTimeFormat.prototype;
+                                        Object.defineProperty(PatchedDTF, 'supportedLocalesOf', {
+                                            value: origDateTimeFormat.supportedLocalesOf.bind(origDateTimeFormat),
+                                            writable: true,
+                                            configurable: true
+                                        });
+                                    } catch (e) {}
+                                    defineMethod(Intl, 'DateTimeFormat', PatchedDTF);
+                                }
+                                defineMethod(Date.prototype, 'getTimezoneOffset', function() {
+                                    return profile.locale.timezoneOffset;
                                 });
-
-                                return pc;
-                            };
-                            MaskedPC.prototype = OrigPC.prototype;
-                            MaskedPC.generateCertificate = OrigPC.generateCertificate;
-                            MaskedPC.__cloakWebRtcProtected = true;
-                            return MaskedPC;
-                        };
-
-                        if (window.RTCPeerConnection) {
-                            window.RTCPeerConnection = wrapPeerConnection(window.RTCPeerConnection);
+                            } catch (e) {}
                         }
-                        if (window.webkitRTCPeerConnection) {
-                            window.webkitRTCPeerConnection = wrapPeerConnection(window.webkitRTCPeerConnection);
+
+                        // 5. WebGL (GPU)
+                        if (layers.webGl !== false) {
+                            try {
+                                const patchWebGL = (proto) => {
+                                    if (!proto || typeof proto.getParameter !== 'function') return;
+                                    const origGetParam = proto.getParameter;
+                                    defineMethod(proto, 'getParameter', function(param) {
+                                        try {
+                                            if (param === 37445) return profile.webgl.vendor;
+                                            if (param === 37446) return profile.webgl.renderer;
+                                        } catch (e) {}
+                                        return origGetParam.apply(this, arguments);
+                                    });
+                                };
+                                patchWebGL(window.WebGLRenderingContext && window.WebGLRenderingContext.prototype);
+                                patchWebGL(window.WebGL2RenderingContext && window.WebGL2RenderingContext.prototype);
+                            } catch (e) {}
                         }
-                        if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
-                            navigator.mediaDevices.enumerateDevices = async () => [];
+
+                        // 6. Canvas (шум)
+                        if (layers.canvasNoise !== false) {
+                            try {
+                                if (window.HTMLCanvasElement && HTMLCanvasElement.prototype && typeof HTMLCanvasElement.prototype.toDataURL === 'function') {
+                                    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+                                    defineMethod(HTMLCanvasElement.prototype, 'toDataURL', function() {
+                                        try {
+                                            const ctx = this.getContext('2d');
+                                            if (ctx) {
+                                                ctx.fillStyle = 'rgba(254, 254, 254, ' + profile.noise.canvas + ')';
+                                                ctx.fillRect(0, 0, 1, 1);
+                                            }
+                                        } catch (e) {}
+                                        return origToDataURL.apply(this, arguments);
+                                    });
+                                }
+                            } catch (e) {}
+                        }
+
+                        // 7. ClientRects (микро-сдвиг геометрии DOM-элементов)
+                        if (layers.clientRects !== false) {
+                            try {
+                                if (window.Element && Element.prototype && typeof Element.prototype.getClientRects === 'function') {
+                                    const origGetClientRects = Element.prototype.getClientRects;
+                                    defineMethod(Element.prototype, 'getClientRects', function() {
+                                        try {
+                                            const rects = origGetClientRects.apply(this, arguments);
+                                            const out = [];
+                                            for (let i = 0; i < rects.length; i++) {
+                                                const r = rects[i];
+                                                const dx = profile.noise.rects;
+                                                const nx = r.x + dx;
+                                                const ny = r.y + dx;
+                                                out.push({
+                                                    x: nx,
+                                                    y: ny,
+                                                    left: r.left + dx,
+                                                    top: r.top + dx,
+                                                    right: r.right + dx,
+                                                    bottom: r.bottom + dx,
+                                                    width: r.width,
+                                                    height: r.height,
+                                                    toJSON: () => ({
+                                                        x: nx, y: ny,
+                                                        left: r.left + dx, top: r.top + dx,
+                                                        right: r.right + dx, bottom: r.bottom + dx,
+                                                        width: r.width, height: r.height
+                                                    })
+                                                });
+                                            }
+                                            out.item = (idx) => out[idx] || null;
+                                            return out;
+                                        } catch (e) {
+                                            return origGetClientRects.apply(this, arguments);
+                                        }
+                                    });
+                                }
+                            } catch (e) {}
+                        }
+
+                        // 8. WebRTC защита от утечки IP (перехват RTCPeerConnection ICE-кандидатов и SDP)
+                        if (layers.webRtcProtection !== false) {
+                            try {
+                                const ipRegex = /(?:\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-f0-9]{1,4}:){2,7}[a-f0-9]{1,4}|\.local\b)/i;
+                                const sanitizeSdp = (sdp) => {
+                                    if (typeof sdp !== 'string') return sdp;
+                                    return sdp
+                                        .split(/\r?\n/)
+                                        .filter((line) => !line.startsWith('a=candidate:'))
+                                        .map((line) => {
+                                            if (line.startsWith('c=IN IP4 ')) return 'c=IN IP4 0.0.0.0';
+                                            if (line.startsWith('c=IN IP6 ')) return 'c=IN IP6 ::';
+                                            if (line.startsWith('o=')) return line.replace(ipRegex, '0.0.0.0');
+                                            return line;
+                                        })
+                                        .join('\r\n');
+                                };
+                                const sanitizeDesc = (desc) => {
+                                    if (!desc || typeof desc.sdp !== 'string') return desc;
+                                    return { type: desc.type, sdp: sanitizeSdp(desc.sdp) };
+                                };
+                                const hasSensitiveCandidate = (candidate) => {
+                                    if (!candidate) return false;
+                                    const raw = String(candidate.candidate || '');
+                                    const addr = String(candidate.address || '');
+                                    return (
+                                        ipRegex.test(raw) ||
+                                        ipRegex.test(addr) ||
+                                        /\btyp\s+(host|srflx|prflx|relay)\b/i.test(raw)
+                                    );
+                                };
+                                const wrapPeerConnection = (OrigPC) => {
+                                    if (!OrigPC || OrigPC.__cloakWebRtcProtected) return OrigPC;
+                                    const MaskedPC = function(config, constraints) {
+                                        const safeConfig = Object.assign({}, config || {}, {
+                                            iceServers: [],
+                                            iceTransportPolicy: 'relay'
+                                        });
+                                        const pc = constraints !== undefined
+                                            ? new OrigPC(safeConfig, constraints)
+                                            : new OrigPC(safeConfig);
+
+                                        try {
+                                            const origAddListener = pc.addEventListener.bind(pc);
+                                            defineMethod(pc, 'addEventListener', function(type, listener, options) {
+                                                if (type === 'icecandidate' && typeof listener === 'function') {
+                                                    const filtered = function(event) {
+                                                        if (event && event.candidate && hasSensitiveCandidate(event.candidate)) {
+                                                            return;
+                                                        }
+                                                        return listener.call(this, event);
+                                                    };
+                                                    return origAddListener(type, filtered, options);
+                                                }
+                                                return origAddListener(type, listener, options);
+                                            });
+
+                                            let userOnIceCandidate = null;
+                                            let iceListenerBound = false;
+                                            Object.defineProperty(pc, 'onicecandidate', {
+                                                configurable: true,
+                                                get: () => userOnIceCandidate,
+                                                set: (fn) => {
+                                                    userOnIceCandidate = typeof fn === 'function' ? fn : null;
+                                                    if (!iceListenerBound) {
+                                                        iceListenerBound = true;
+                                                        origAddListener('icecandidate', (event) => {
+                                                            if (!userOnIceCandidate) return;
+                                                            if (event && event.candidate && hasSensitiveCandidate(event.candidate)) {
+                                                                return;
+                                                            }
+                                                            userOnIceCandidate.call(pc, event);
+                                                        });
+                                                    }
+                                                }
+                                            });
+
+                                            const rawDescriptions = new WeakMap();
+                                            const origCreateOffer = pc.createOffer.bind(pc);
+                                            defineMethod(pc, 'createOffer', async function() {
+                                                const offer = await origCreateOffer.apply(pc, arguments);
+                                                const sanitized = sanitizeDesc(offer);
+                                                if (sanitized && typeof sanitized === 'object') {
+                                                    rawDescriptions.set(sanitized, offer);
+                                                }
+                                                return sanitized;
+                                            });
+
+                                            const origCreateAnswer = pc.createAnswer.bind(pc);
+                                            defineMethod(pc, 'createAnswer', async function() {
+                                                const answer = await origCreateAnswer.apply(pc, arguments);
+                                                const sanitized = sanitizeDesc(answer);
+                                                if (sanitized && typeof sanitized === 'object') {
+                                                    rawDescriptions.set(sanitized, answer);
+                                                }
+                                                return sanitized;
+                                            });
+
+                                            const origSetLocal = pc.setLocalDescription.bind(pc);
+                                            defineMethod(pc, 'setLocalDescription', function(desc) {
+                                                const original = desc && rawDescriptions.get(desc);
+                                                return origSetLocal(original || desc);
+                                            });
+
+                                            ['localDescription', 'currentLocalDescription', 'pendingLocalDescription'].forEach((prop) => {
+                                                try {
+                                                    const protoDesc = Object.getOwnPropertyDescriptor(OrigPC.prototype, prop);
+                                                    if (protoDesc && protoDesc.get) {
+                                                        Object.defineProperty(pc, prop, {
+                                                            configurable: true,
+                                                            get: () => {
+                                                                try {
+                                                                    return sanitizeDesc(protoDesc.get.call(pc));
+                                                                } catch (e) {
+                                                                    return null;
+                                                                }
+                                                            }
+                                                        });
+                                                    }
+                                                } catch (e) {}
+                                            });
+                                        } catch (e) {}
+
+                                        return pc;
+                                    };
+                                    try {
+                                        MaskedPC.prototype = OrigPC.prototype;
+                                        MaskedPC.generateCertificate = OrigPC.generateCertificate;
+                                        MaskedPC.__cloakWebRtcProtected = true;
+                                    } catch (e) {}
+                                    return MaskedPC;
+                                };
+
+                                if (window.RTCPeerConnection) {
+                                    defineMethod(window, 'RTCPeerConnection', wrapPeerConnection(window.RTCPeerConnection));
+                                }
+                                if (window.webkitRTCPeerConnection) {
+                                    defineMethod(window, 'webkitRTCPeerConnection', wrapPeerConnection(window.webkitRTCPeerConnection));
+                                }
+                                if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+                                    defineMethod(navigator.mediaDevices, 'enumerateDevices', async () => []);
+                                }
+                            } catch (e) {}
                         }
                     }
-                }
 
-                const activeProfile = $safeProfileJson;
-                applyDeepMasking(activeProfile);
+                    const activeProfile = $safeProfileJson;
+                    applyDeepMasking(activeProfile);
+                } catch (e) {}
             })();
         """.trimIndent()
     }

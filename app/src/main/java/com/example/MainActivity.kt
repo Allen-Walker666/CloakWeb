@@ -45,9 +45,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -77,6 +79,10 @@ import com.example.ui.theme.CloakWebTheme
 import com.example.ui.theme.isCloakDarkTheme
 import com.example.viewmodel.CloakUiState
 import com.example.viewmodel.CloakViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 const val ROUTE_BROWSER = "browser"
 const val ROUTE_PROFILES = "profiles"
@@ -103,6 +109,28 @@ class MainActivity : FragmentActivity() {
         activeFileCallback = null
         runCatching {
             callback?.onReceiveValue(if (uris.isNotEmpty()) uris.toTypedArray() else null)
+        }
+    }
+
+    private var wallpaperCallback: ((Uri?) -> Unit)? = null
+
+    private val pickWallpaperLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val cb = wallpaperCallback
+        wallpaperCallback = null
+        cb?.invoke(uri)
+    }
+
+    fun openWallpaperPicker(onPicked: (Uri?) -> Unit) {
+        wallpaperCallback = onPicked
+        runCatching {
+            pickWallpaperLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        }.onFailure {
+            wallpaperCallback = null
+            onPicked(null)
         }
     }
 
@@ -202,6 +230,7 @@ class MainActivity : FragmentActivity() {
     override fun onDestroy() {
         runCatching { activeFileCallback?.onReceiveValue(null) }
         activeFileCallback = null
+        wallpaperCallback = null
         super.onDestroy()
     }
 }
@@ -302,12 +331,19 @@ private fun CloakWebApp(
     onFullscreenSystemBars: (Boolean) -> Unit,
     onExternalActivityLaunch: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_BROWSER
     val snackbarHostState = remember { SnackbarHostState() }
     val blockedUrlText = stringResource(R.string.browser_blocked_scheme)
+    val wallpaperErrorText = stringResource(R.string.settings_wallpaper_error)
     var isFullscreenVideo by remember { mutableStateOf(false) }
+
+    val hideBottomNav = currentRoute == ROUTE_BROWSER &&
+        !state.activeTab.isStartPage &&
+        state.settings.hideBottomNavOnWebPages
 
     LaunchedEffect(isFullscreenVideo) {
         onFullscreenSystemBars(isFullscreenVideo)
@@ -354,7 +390,7 @@ private fun CloakWebApp(
             contentWindowInsets = if (isFullscreenVideo) WindowInsets(0) else WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
-                if (!useNavigationRail && !isFullscreenVideo) {
+                if (!useNavigationRail && !isFullscreenVideo && !hideBottomNav) {
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surface,
                         contentColor = MaterialTheme.colorScheme.onSurface
@@ -451,6 +487,7 @@ private fun CloakWebApp(
                             onOpenTabsSheet = { viewModel.setShowTabsSheet(true) },
                             onOpenHistorySheet = { viewModel.setShowHistorySheet(true) },
                             onOpenProfileSheet = { viewModel.setShowProfileSheet(true) },
+                            onOpenProfilesTab = { navController.navigateTopLevel(ROUTE_PROFILES) },
                             onOpenSettings = { navController.navigateTopLevel(ROUTE_SETTINGS) },
                             onLockApp = viewModel::lockAppIfEnabled,
                             onFullscreenChanged = { isFullscreenVideo = it },
@@ -489,7 +526,45 @@ private fun CloakWebApp(
                             onThemeModeChange = viewModel::setThemeMode,
                             onAccentColorChange = viewModel::setAccentColor,
                             onUiScaleChange = viewModel::setUiScale,
+                            onWallpaperChange = viewModel::setStartPageWallpaper,
+                            onPickCustomWallpaper = {
+                                val activity = context as? MainActivity
+                                if (activity == null) {
+                                    viewModel.showMessage(wallpaperErrorText)
+                                } else {
+                                    onExternalActivityLaunch()
+                                    activity.openWallpaperPicker { uri ->
+                                        if (uri == null) return@openWallpaperPicker
+                                        scope.launch {
+                                            val savedPath = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    val dest = File(
+                                                        context.filesDir,
+                                                        "start_wallpaper_${System.currentTimeMillis()}.jpg"
+                                                    )
+                                                    context.contentResolver.openInputStream(uri)?.use { input ->
+                                                        dest.outputStream().use { output ->
+                                                            input.copyTo(output)
+                                                        }
+                                                    } ?: return@runCatching null
+                                                    dest.absolutePath
+                                                }.getOrNull()
+                                            }
+                                            if (!savedPath.isNullOrBlank()) {
+                                                viewModel.setCustomWallpaperFromFile(savedPath)
+                                            } else {
+                                                viewModel.showMessage(wallpaperErrorText)
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            onClearCustomWallpaper = viewModel::clearCustomWallpaper,
+                            onWallpaperDimChange = viewModel::setWallpaperDimAlpha,
+                            onShowStartClockChange = viewModel::setShowStartClockWidget,
                             onAddressBarBottomChange = viewModel::setAddressBarAtBottom,
+                            onHideBottomNavOnWebChange = viewModel::setHideBottomNavOnWebPages,
+                            onToggleToolbarButton = viewModel::toggleToolbarButton,
                             onForceDarkWebChange = viewModel::setForceDarkWebPages,
                             onHideInRecentsChange = viewModel::setHideInRecents,
                             onAutoDetectCountryOnLaunchChange = viewModel::setAutoDetectCountryOnLaunch,
