@@ -225,6 +225,7 @@
     <string name="browser_context_share">Поделиться</string>
     <string name="browser_link_copied">Ссылка скопирована</string>
     <string name="browser_menu_translate_ru">Перевести на русский</string>
+    <string name="browser_translate_started">Перевод страницы на русский…</string>
     <string name="browser_menu_reader_mode">Режим чтения</string>
     <string name="browser_reader_mode_enabled">Режим чтения включён</string>
 

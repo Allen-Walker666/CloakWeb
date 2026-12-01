@@ -212,6 +212,132 @@ private fun buildReaderModeJs(isDark: Boolean): String {
     """.trimIndent()
 }
 
+private fun buildGoogleTranslateWidgetJs(): String = """
+    (function() {
+      try {
+        var setGoogTransCookie = function() {
+          var host = window.location.hostname || '';
+          document.cookie = 'googtrans=/auto/ru; path=/';
+          if (host && host.indexOf('.') !== -1 && !/^\d+(\.\d+)*$/.test(host)) {
+            document.cookie = 'googtrans=/auto/ru; path=/; domain=.' + host;
+            var parts = host.split('.');
+            if (parts.length > 2) {
+              document.cookie = 'googtrans=/auto/ru; path=/; domain=.' + parts.slice(-2).join('.');
+            }
+          }
+        };
+
+        var ensureStyles = function() {
+          if (document.getElementById('cloakweb_gt_style')) return;
+          var style = document.createElement('style');
+          style.id = 'cloakweb_gt_style';
+          style.textContent =
+            'iframe.goog-te-banner-frame, .goog-te-banner-frame, .VIpgJd-ZVi9od-ORHb-OEVmcd, .skiptranslate > iframe { display: none !important; visibility: hidden !important; height: 0 !important; }' +
+            'body { top: 0px !important; position: static !important; }' +
+            '#cloakweb_google_translate_el { position: fixed !important; bottom: 0 !important; right: 0 !important; width: 1px !important; height: 1px !important; overflow: hidden !important; opacity: 0 !important; pointer-events: none !important; z-index: -1 !important; }';
+          (document.head || document.documentElement).appendChild(style);
+        };
+
+        var ensureContainer = function() {
+          var el = document.getElementById('cloakweb_google_translate_el');
+          if (!el) {
+            el = document.createElement('div');
+            el.id = 'cloakweb_google_translate_el';
+            el.className = 'notranslate';
+            el.setAttribute('translate', 'no');
+            (document.body || document.documentElement).appendChild(el);
+          }
+          return el;
+        };
+
+        var triggerSelectRu = function() {
+          var combo = document.querySelector('select.goog-te-combo');
+          if (!combo) return false;
+          var hasRu = false;
+          for (var i = 0; i < combo.options.length; i++) {
+            if (combo.options[i].value === 'ru') {
+              hasRu = true;
+              break;
+            }
+          }
+          if (!hasRu) return false;
+          combo.value = 'ru';
+          try {
+            combo.dispatchEvent(new Event('change', { bubbles: true }));
+          } catch (_) {
+            var ev = document.createEvent('HTMLEvents');
+            ev.initEvent('change', true, true);
+            combo.dispatchEvent(ev);
+          }
+          return true;
+        };
+
+        var startPollingRu = function() {
+          if (window.__cloakGtPollTimer) {
+            clearInterval(window.__cloakGtPollTimer);
+            window.__cloakGtPollTimer = null;
+          }
+          if (triggerSelectRu()) return;
+          var attempts = 0;
+          window.__cloakGtPollTimer = setInterval(function() {
+            attempts++;
+            if (triggerSelectRu() || attempts >= 40) {
+              clearInterval(window.__cloakGtPollTimer);
+              window.__cloakGtPollTimer = null;
+            }
+          }, 250);
+        };
+
+        setGoogTransCookie();
+        ensureStyles();
+        ensureContainer();
+
+        if (triggerSelectRu()) {
+          return 'retriggered';
+        }
+
+        window.__cloakGoogleTranslateInit = function() {
+          try {
+            ensureContainer();
+            if (window.google && window.google.translate && window.google.translate.TranslateElement) {
+              var container = document.getElementById('cloakweb_google_translate_el');
+              if (container && container.childElementCount === 0) {
+                new window.google.translate.TranslateElement({
+                  pageLanguage: 'auto',
+                  includedLanguages: 'ru',
+                  autoDisplay: false
+                }, 'cloakweb_google_translate_el');
+              }
+              startPollingRu();
+            }
+          } catch (_) {}
+        };
+
+        if (window.google && window.google.translate && window.google.translate.TranslateElement) {
+          window.__cloakGoogleTranslateInit();
+          return 'initialized';
+        }
+
+        var existingScript = document.getElementById('cloakweb_gt_script');
+        if (existingScript) {
+          startPollingRu();
+          return 'pending';
+        }
+
+        var script = document.createElement('script');
+        script.id = 'cloakweb_gt_script';
+        script.type = 'text/javascript';
+        script.async = true;
+        script.src = 'https://translate.google.com/translate_a/element.js?cb=__cloakGoogleTranslateInit';
+        (document.head || document.documentElement).appendChild(script);
+        startPollingRu();
+        return 'injected';
+      } catch (e) {
+        return 'error:' + (e && e.message ? e.message : String(e));
+      }
+    })();
+""".trimIndent()
+
 @SuppressLint("SetJavaScriptEnabled")
 @Suppress("DEPRECATION")
 @Composable
@@ -255,6 +381,7 @@ fun BrowserScreen(
     val shareChooserTitle = stringResource(R.string.browser_share_chooser)
     val linkCopiedMsg = stringResource(R.string.browser_link_copied)
     val readerEnabledMsg = stringResource(R.string.browser_reader_mode_enabled)
+    val translateStartedMsg = stringResource(R.string.browser_translate_started)
     val incognitoWipedMsg = stringResource(R.string.browser_incognito_wiped)
 
     var showAddBookmarkDialog by remember { mutableStateOf(false) }
@@ -1079,8 +1206,15 @@ fun BrowserScreen(
 
     fun triggerTranslateToRussian() {
         if (!isHttpOrHttps(activeTab.url)) return
-        val translateUrl = "https://translate.google.com/translate?sl=auto&tl=ru&u=${Uri.encode(activeTab.url)}"
-        onNavigateInput(translateUrl)
+        val holder = webViewPool[activeTab.id]?.takeIf { !it.destroyed.get() } ?: return
+        runCatching {
+            holder.webView.evaluateJavascript(buildGoogleTranslateWidgetJs()) { raw ->
+                val result = decodeJsStringResult(raw)
+                if (!result.startsWith("error:")) {
+                    onShowMessage(translateStartedMsg)
+                }
+            }
+        }
     }
 
     val addressBarAtBottom = state.settings.addressBarAtBottom
