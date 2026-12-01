@@ -14,13 +14,22 @@ data class CountryPreset(
     val timezoneOffset: Int
 )
 
-private data class DeviceTemplate(
+private data class ProfilePreset(
     val label: String,
     val manufacturer: String,
     val model: String,
-    val androidVersion: String,
+    val deviceCategory: DeviceCategory,
+    val osFamily: OsFamily,
+    val osVersion: String,
+    val browserFamily: BrowserFamily,
+    val browserMajor: String,
+    val browserFull: String,
+    val userAgent: String,
+    val platform: String,
     val cores: Int,
     val memory: Int,
+    val maxTouchPoints: Int,
+    val architecture: String,
     val screen: ScreenSpec,
     val webgl: WebGlSpec
 )
@@ -56,6 +65,15 @@ object AndroidProfileGenerator {
             languages = listOf("en-GB", "en-US", "en"),
             timezone = "Europe/London",
             timezoneOffset = 0
+        ),
+        CountryPreset(
+            code = "CZ",
+            nameRu = "Чехия",
+            flag = "\uD83C\uDDE8\uD83C\uDDFF",
+            language = "cs-CZ",
+            languages = listOf("cs-CZ", "cs", "en"),
+            timezone = "Europe/Prague",
+            timezoneOffset = -60
         ),
         CountryPreset(
             code = "FR",
@@ -122,147 +140,856 @@ object AndroidProfileGenerator {
         )
     )
 
-    private val chromeVersions = listOf(
-        "131" to "131.0.6778.200",
-        "132" to "132.0.6834.163",
-        "133" to "133.0.6943.137",
-        "134" to "134.0.6998.135"
-    )
+    private const val CHROME_133_FULL = "133.0.6943.137"
+    private const val CHROME_134_FULL = "134.0.6998.135"
+    private const val EDGE_133_FULL = "133.0.3065.82"
+    private const val FIREFOX_135_FULL = "135.0"
+    private const val SAMSUNG_27_FULL = "27.0.0.79"
 
-    private val deviceTemplates = listOf(
-        DeviceTemplate(
+    private fun androidChromeUa(androidVer: String, model: String, chromeFull: String): String =
+        "Mozilla/5.0 (Linux; Android $androidVer; $model) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeFull Mobile Safari/537.36"
+
+    private fun androidSamsungUa(androidVer: String, model: String): String =
+        "Mozilla/5.0 (Linux; Android $androidVer; $model) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/27.0 Chrome/125.0.0.0 Mobile Safari/537.36"
+
+    private fun androidFirefoxUa(androidVer: String): String =
+        "Mozilla/5.0 (Android $androidVer; Mobile; rv:135.0) Gecko/135.0 Firefox/135.0"
+
+    private fun androidEdgeUa(androidVer: String, model: String): String =
+        "Mozilla/5.0 (Linux; Android $androidVer; $model) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$CHROME_133_FULL Mobile Safari/537.36 EdgA/$EDGE_133_FULL"
+
+    private fun iosSafariUa(iosUnderscore: String, safariVer: String): String =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS $iosUnderscore like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/$safariVer Mobile/15E148 Safari/604.1"
+
+    private fun iosChromeUa(iosUnderscore: String, chromeFull: String): String =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS $iosUnderscore like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/$chromeFull Mobile/15E148 Safari/604.1"
+
+    private fun ipadSafariUa(osUnderscore: String, safariVer: String): String =
+        "Mozilla/5.0 (iPad; CPU OS $osUnderscore like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/$safariVer Mobile/15E148 Safari/604.1"
+
+    private fun ipadChromeUa(osUnderscore: String, chromeFull: String): String =
+        "Mozilla/5.0 (iPad; CPU OS $osUnderscore like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/$chromeFull Mobile/15E148 Safari/604.1"
+
+    private fun winChromeUa(chromeFull: String): String =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeFull Safari/537.36"
+
+    private fun winEdgeUa(): String =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$CHROME_133_FULL Safari/537.36 Edg/$EDGE_133_FULL"
+
+    private fun winFirefoxUa(): String =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) Gecko/20100101 Firefox/135.0"
+
+    private fun macSafariUa(macUnderscore: String, safariVer: String): String =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X $macUnderscore) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/$safariVer Safari/605.1.15"
+
+    private fun macChromeUa(chromeFull: String): String =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeFull Safari/537.36"
+
+    private fun macFirefoxUa(): String =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:135.0) Gecko/20100101 Firefox/135.0"
+
+    private fun linuxChromeUa(chromeFull: String): String =
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeFull Safari/537.36"
+
+    /**
+     * 39 curated real-world hardware & browser presets across Android, iOS/iPadOS, Windows 10/11,
+     * macOS Sonoma/Sequoia, and Linux.
+     */
+    private val profilePresets: List<ProfilePreset> = listOf(
+        // ==================== ANDROID (14 presets) ====================
+        ProfilePreset(
             label = "Galaxy S24 Ultra",
             manufacturer = "Samsung",
             model = "SM-S928B",
-            androidVersion = "14",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.ANDROID,
+            osVersion = "14",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = androidChromeUa("14", "SM-S928B", CHROME_133_FULL),
+            platform = "Linux armv81",
             cores = 8,
             memory = 12,
-            screen = ScreenSpec(width = 412, height = 915, dpr = 3.5),
-            webgl = WebGlSpec(
-                vendor = "Qualcomm",
-                renderer = "Adreno (TM) 750"
-            )
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(412, 915, 3.5),
+            webgl = WebGlSpec("Qualcomm", "Adreno (TM) 750")
         ),
-        DeviceTemplate(
-            label = "Pixel 9 Pro",
-            manufacturer = "Google",
-            model = "Pixel 9 Pro",
-            androidVersion = "15",
-            cores = 8,
-            memory = 16,
-            screen = ScreenSpec(width = 427, height = 952, dpr = 3.0),
-            webgl = WebGlSpec(
-                vendor = "ARM",
-                renderer = "Mali-G715"
-            )
-        ),
-        DeviceTemplate(
-            label = "Pixel 8a",
-            manufacturer = "Google",
-            model = "Pixel 8a",
-            androidVersion = "14",
-            cores = 9,
-            memory = 8,
-            screen = ScreenSpec(width = 412, height = 915, dpr = 2.625),
-            webgl = WebGlSpec(
-                vendor = "ARM",
-                renderer = "Mali-G715"
-            )
-        ),
-        DeviceTemplate(
-            label = "OnePlus 12",
-            manufacturer = "OnePlus",
-            model = "CPH2581",
-            androidVersion = "14",
+        ProfilePreset(
+            label = "Galaxy S24 Ultra",
+            manufacturer = "Samsung",
+            model = "SM-S928B",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.ANDROID,
+            osVersion = "14",
+            browserFamily = BrowserFamily.SAMSUNG_INTERNET,
+            browserMajor = "27",
+            browserFull = SAMSUNG_27_FULL,
+            userAgent = androidSamsungUa("14", "SM-S928B"),
+            platform = "Linux armv81",
             cores = 8,
             memory = 12,
-            screen = ScreenSpec(width = 412, height = 919, dpr = 3.5),
-            webgl = WebGlSpec(
-                vendor = "Qualcomm",
-                renderer = "Adreno (TM) 750"
-            )
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(412, 915, 3.5),
+            webgl = WebGlSpec("Qualcomm", "Adreno (TM) 750")
         ),
-        DeviceTemplate(
-            label = "Xiaomi 14",
-            manufacturer = "Xiaomi",
-            model = "23127PN0CG",
-            androidVersion = "14",
-            cores = 8,
-            memory = 12,
-            screen = ScreenSpec(width = 393, height = 873, dpr = 3.0),
-            webgl = WebGlSpec(
-                vendor = "Qualcomm",
-                renderer = "Adreno (TM) 750"
-            )
-        ),
-        DeviceTemplate(
+        ProfilePreset(
             label = "Galaxy A55 5G",
             manufacturer = "Samsung",
             model = "SM-A556B",
-            androidVersion = "14",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.ANDROID,
+            osVersion = "14",
+            browserFamily = BrowserFamily.SAMSUNG_INTERNET,
+            browserMajor = "27",
+            browserFull = SAMSUNG_27_FULL,
+            userAgent = androidSamsungUa("14", "SM-A556B"),
+            platform = "Linux armv81",
             cores = 8,
             memory = 8,
-            screen = ScreenSpec(width = 384, height = 854, dpr = 2.8125),
-            webgl = WebGlSpec(
-                vendor = "Samsung Electronics Co., Ltd.",
-                renderer = "ANGLE (Samsung Xclipse 530)"
-            )
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(384, 854, 2.8125),
+            webgl = WebGlSpec("Samsung Electronics Co., Ltd.", "ANGLE (Samsung Xclipse 530)")
         ),
-        DeviceTemplate(
-            label = "Nothing Phone (2)",
-            manufacturer = "Nothing",
-            model = "A065",
-            androidVersion = "14",
+        ProfilePreset(
+            label = "Galaxy A55 5G",
+            manufacturer = "Samsung",
+            model = "SM-A556B",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.ANDROID,
+            osVersion = "14",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = androidChromeUa("14", "SM-A556B", CHROME_133_FULL),
+            platform = "Linux armv81",
+            cores = 8,
+            memory = 8,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(384, 854, 2.8125),
+            webgl = WebGlSpec("Samsung Electronics Co., Ltd.", "ANGLE (Samsung Xclipse 530)")
+        ),
+        ProfilePreset(
+            label = "Pixel 8 Pro",
+            manufacturer = "Google",
+            model = "Pixel 8 Pro",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.ANDROID,
+            osVersion = "15",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = androidChromeUa("15", "Pixel 8 Pro", CHROME_133_FULL),
+            platform = "Linux armv81",
+            cores = 9,
+            memory = 12,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(412, 915, 3.0),
+            webgl = WebGlSpec("ARM", "Mali-G715")
+        ),
+        ProfilePreset(
+            label = "Pixel 9",
+            manufacturer = "Google",
+            model = "Pixel 9",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.ANDROID,
+            osVersion = "15",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "134",
+            browserFull = CHROME_134_FULL,
+            userAgent = androidChromeUa("15", "Pixel 9", CHROME_134_FULL),
+            platform = "Linux armv81",
             cores = 8,
             memory = 12,
-            screen = ScreenSpec(width = 412, height = 919, dpr = 2.625),
-            webgl = WebGlSpec(
-                vendor = "Qualcomm",
-                renderer = "Adreno (TM) 730"
-            )
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(412, 924, 2.625),
+            webgl = WebGlSpec("ARM", "Mali-G715")
         ),
-        DeviceTemplate(
+        ProfilePreset(
+            label = "Pixel 9",
+            manufacturer = "Google",
+            model = "Pixel 9",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.ANDROID,
+            osVersion = "15",
+            browserFamily = BrowserFamily.FIREFOX,
+            browserMajor = "135",
+            browserFull = FIREFOX_135_FULL,
+            userAgent = androidFirefoxUa("15"),
+            platform = "Linux aarch64",
+            cores = 8,
+            memory = 12,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(412, 924, 2.625),
+            webgl = WebGlSpec("ARM", "Mali-G715")
+        ),
+        ProfilePreset(
+            label = "Xiaomi 14",
+            manufacturer = "Xiaomi",
+            model = "23127PN0CG",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.ANDROID,
+            osVersion = "14",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = androidChromeUa("14", "23127PN0CG", CHROME_133_FULL),
+            platform = "Linux armv81",
+            cores = 8,
+            memory = 12,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(393, 873, 3.0),
+            webgl = WebGlSpec("Qualcomm", "Adreno (TM) 750")
+        ),
+        ProfilePreset(
+            label = "Xiaomi 14",
+            manufacturer = "Xiaomi",
+            model = "23127PN0CG",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.ANDROID,
+            osVersion = "14",
+            browserFamily = BrowserFamily.EDGE,
+            browserMajor = "133",
+            browserFull = EDGE_133_FULL,
+            userAgent = androidEdgeUa("14", "23127PN0CG"),
+            platform = "Linux armv81",
+            cores = 8,
+            memory = 12,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(393, 873, 3.0),
+            webgl = WebGlSpec("Qualcomm", "Adreno (TM) 750")
+        ),
+        ProfilePreset(
+            label = "OnePlus 12",
+            manufacturer = "OnePlus",
+            model = "CPH2581",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.ANDROID,
+            osVersion = "14",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = androidChromeUa("14", "CPH2581", CHROME_133_FULL),
+            platform = "Linux armv81",
+            cores = 8,
+            memory = 12,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(412, 919, 3.5),
+            webgl = WebGlSpec("Qualcomm", "Adreno (TM) 750")
+        ),
+        ProfilePreset(
+            label = "OnePlus 12",
+            manufacturer = "OnePlus",
+            model = "CPH2581",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.ANDROID,
+            osVersion = "14",
+            browserFamily = BrowserFamily.FIREFOX,
+            browserMajor = "135",
+            browserFull = FIREFOX_135_FULL,
+            userAgent = androidFirefoxUa("14"),
+            platform = "Linux aarch64",
+            cores = 8,
+            memory = 12,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(412, 919, 3.5),
+            webgl = WebGlSpec("Qualcomm", "Adreno (TM) 750")
+        ),
+        ProfilePreset(
+            label = "Nothing Phone (2a)",
+            manufacturer = "Nothing",
+            model = "A142",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.ANDROID,
+            osVersion = "14",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = androidChromeUa("14", "A142", CHROME_133_FULL),
+            platform = "Linux armv81",
+            cores = 8,
+            memory = 8,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(412, 915, 2.625),
+            webgl = WebGlSpec("ARM", "Mali-G610 MC4")
+        ),
+        ProfilePreset(
             label = "Sony Xperia 1 VI",
             manufacturer = "Sony",
             model = "XQ-EC54",
-            androidVersion = "14",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.ANDROID,
+            osVersion = "14",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = androidChromeUa("14", "XQ-EC54", CHROME_133_FULL),
+            platform = "Linux armv81",
             cores = 8,
             memory = 12,
-            screen = ScreenSpec(width = 390, height = 844, dpr = 2.75),
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(390, 844, 2.75),
+            webgl = WebGlSpec("Qualcomm", "Adreno (TM) 750")
+        ),
+        ProfilePreset(
+            label = "Sony Xperia 1 VI",
+            manufacturer = "Sony",
+            model = "XQ-EC54",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.ANDROID,
+            osVersion = "14",
+            browserFamily = BrowserFamily.EDGE,
+            browserMajor = "133",
+            browserFull = EDGE_133_FULL,
+            userAgent = androidEdgeUa("14", "XQ-EC54"),
+            platform = "Linux armv81",
+            cores = 8,
+            memory = 12,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(390, 844, 2.75),
+            webgl = WebGlSpec("Qualcomm", "Adreno (TM) 750")
+        ),
+
+        // ==================== iOS / iPadOS (8 presets) ====================
+        ProfilePreset(
+            label = "iPhone 15 Pro Max",
+            manufacturer = "Apple",
+            model = "iPhone16,2",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.IOS,
+            osVersion = "18.2",
+            browserFamily = BrowserFamily.SAFARI,
+            browserMajor = "18",
+            browserFull = "18.2",
+            userAgent = iosSafariUa("18_2", "18.2"),
+            platform = "iPhone",
+            cores = 6,
+            memory = 8,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(430, 932, 3.0),
+            webgl = WebGlSpec("Apple Inc.", "Apple GPU")
+        ),
+        ProfilePreset(
+            label = "iPhone 15 Pro Max",
+            manufacturer = "Apple",
+            model = "iPhone16,2",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.IOS,
+            osVersion = "18.2",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = iosChromeUa("18_2", CHROME_133_FULL),
+            platform = "iPhone",
+            cores = 6,
+            memory = 8,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(430, 932, 3.0),
+            webgl = WebGlSpec("Apple Inc.", "Apple GPU")
+        ),
+        ProfilePreset(
+            label = "iPhone 16 Pro",
+            manufacturer = "Apple",
+            model = "iPhone17,1",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.IOS,
+            osVersion = "18.3",
+            browserFamily = BrowserFamily.SAFARI,
+            browserMajor = "18",
+            browserFull = "18.3",
+            userAgent = iosSafariUa("18_3", "18.3"),
+            platform = "iPhone",
+            cores = 6,
+            memory = 8,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(402, 874, 3.0),
+            webgl = WebGlSpec("Apple Inc.", "Apple GPU")
+        ),
+        ProfilePreset(
+            label = "iPhone 16 Pro",
+            manufacturer = "Apple",
+            model = "iPhone17,1",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.IOS,
+            osVersion = "18.3",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = iosChromeUa("18_3", CHROME_133_FULL),
+            platform = "iPhone",
+            cores = 6,
+            memory = 8,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(402, 874, 3.0),
+            webgl = WebGlSpec("Apple Inc.", "Apple GPU")
+        ),
+        ProfilePreset(
+            label = "iPhone 14",
+            manufacturer = "Apple",
+            model = "iPhone14,7",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.IOS,
+            osVersion = "17.6",
+            browserFamily = BrowserFamily.SAFARI,
+            browserMajor = "17",
+            browserFull = "17.6",
+            userAgent = iosSafariUa("17_6", "17.6"),
+            platform = "iPhone",
+            cores = 6,
+            memory = 6,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(390, 844, 3.0),
+            webgl = WebGlSpec("Apple Inc.", "Apple GPU")
+        ),
+        ProfilePreset(
+            label = "iPhone 14",
+            manufacturer = "Apple",
+            model = "iPhone14,7",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.IOS,
+            osVersion = "17.6",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = iosChromeUa("17_6", CHROME_133_FULL),
+            platform = "iPhone",
+            cores = 6,
+            memory = 6,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(390, 844, 3.0),
+            webgl = WebGlSpec("Apple Inc.", "Apple GPU")
+        ),
+        ProfilePreset(
+            label = "iPad Pro 12.9",
+            manufacturer = "Apple",
+            model = "iPad14,5",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.IPADOS,
+            osVersion = "18.2",
+            browserFamily = BrowserFamily.SAFARI,
+            browserMajor = "18",
+            browserFull = "18.2",
+            userAgent = ipadSafariUa("18_2", "18.2"),
+            platform = "iPad",
+            cores = 8,
+            memory = 8,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(1024, 1366, 2.0),
+            webgl = WebGlSpec("Apple Inc.", "Apple GPU")
+        ),
+        ProfilePreset(
+            label = "iPad Pro 12.9",
+            manufacturer = "Apple",
+            model = "iPad14,5",
+            deviceCategory = DeviceCategory.MOBILE,
+            osFamily = OsFamily.IPADOS,
+            osVersion = "18.2",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = ipadChromeUa("18_2", CHROME_133_FULL),
+            platform = "iPad",
+            cores = 8,
+            memory = 8,
+            maxTouchPoints = 5,
+            architecture = "arm",
+            screen = ScreenSpec(1024, 1366, 2.0),
+            webgl = WebGlSpec("Apple Inc.", "Apple GPU")
+        ),
+
+        // ==================== WINDOWS 10 / 11 DESKTOP (10 presets) ====================
+        ProfilePreset(
+            label = "Windows 11 • RTX 3060",
+            manufacturer = "PC",
+            model = "Desktop Win11",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.WINDOWS,
+            osVersion = "11",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = winChromeUa(CHROME_133_FULL),
+            platform = "Win32",
+            cores = 12,
+            memory = 16,
+            maxTouchPoints = 0,
+            architecture = "x86",
+            screen = ScreenSpec(1920, 1080, 1.0),
             webgl = WebGlSpec(
-                vendor = "Qualcomm",
-                renderer = "Adreno (TM) 750"
+                "Google Inc. (NVIDIA)",
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)"
             )
         ),
-        DeviceTemplate(
-            label = "Motorola Edge 50 Pro",
-            manufacturer = "Motorola",
-            model = "XT2403-2",
-            androidVersion = "14",
-            cores = 8,
-            memory = 12,
-            screen = ScreenSpec(width = 412, height = 915, dpr = 3.0),
+        ProfilePreset(
+            label = "Windows 11 • RTX 4070",
+            manufacturer = "PC",
+            model = "Desktop Win11 QHD",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.WINDOWS,
+            osVersion = "11",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = winChromeUa(CHROME_133_FULL),
+            platform = "Win32",
+            cores = 16,
+            memory = 32,
+            maxTouchPoints = 0,
+            architecture = "x86",
+            screen = ScreenSpec(2560, 1440, 1.0),
             webgl = WebGlSpec(
-                vendor = "Qualcomm",
-                renderer = "Adreno (TM) 720"
+                "Google Inc. (NVIDIA)",
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)"
             )
         ),
-        DeviceTemplate(
-            label = "POCO F6 Pro",
-            manufacturer = "Xiaomi",
-            model = "23113RKC6G",
-            androidVersion = "14",
-            cores = 8,
-            memory = 12,
-            screen = ScreenSpec(width = 412, height = 915, dpr = 3.5),
+        ProfilePreset(
+            label = "Windows 11 • Intel Iris Xe",
+            manufacturer = "Lenovo",
+            model = "ThinkPad X1 Carbon",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.WINDOWS,
+            osVersion = "11",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = winChromeUa(CHROME_133_FULL),
+            platform = "Win32",
+            cores = 12,
+            memory = 16,
+            maxTouchPoints = 0,
+            architecture = "x86",
+            screen = ScreenSpec(1920, 1080, 1.0),
             webgl = WebGlSpec(
-                vendor = "Qualcomm",
-                renderer = "Adreno (TM) 740"
+                "Google Inc. (Intel)",
+                "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"
+            )
+        ),
+        ProfilePreset(
+            label = "Windows 11 • RTX 3060",
+            manufacturer = "PC",
+            model = "Desktop Win11",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.WINDOWS,
+            osVersion = "11",
+            browserFamily = BrowserFamily.EDGE,
+            browserMajor = "133",
+            browserFull = EDGE_133_FULL,
+            userAgent = winEdgeUa(),
+            platform = "Win32",
+            cores = 12,
+            memory = 16,
+            maxTouchPoints = 0,
+            architecture = "x86",
+            screen = ScreenSpec(1920, 1080, 1.0),
+            webgl = WebGlSpec(
+                "Google Inc. (NVIDIA)",
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)"
+            )
+        ),
+        ProfilePreset(
+            label = "Windows 11 • Radeon RX 6700 XT",
+            manufacturer = "PC",
+            model = "Desktop Win11 AMD",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.WINDOWS,
+            osVersion = "11",
+            browserFamily = BrowserFamily.EDGE,
+            browserMajor = "133",
+            browserFull = EDGE_133_FULL,
+            userAgent = winEdgeUa(),
+            platform = "Win32",
+            cores = 16,
+            memory = 32,
+            maxTouchPoints = 0,
+            architecture = "x86",
+            screen = ScreenSpec(2560, 1440, 1.0),
+            webgl = WebGlSpec(
+                "Google Inc. (AMD)",
+                "ANGLE (AMD, AMD Radeon RX 6700 XT Direct3D11 vs_5_0 ps_5_0, D3D11)"
+            )
+        ),
+        ProfilePreset(
+            label = "Windows 10 • Intel Iris Xe",
+            manufacturer = "HP",
+            model = "HP ProBook 450",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.WINDOWS,
+            osVersion = "10",
+            browserFamily = BrowserFamily.EDGE,
+            browserMajor = "133",
+            browserFull = EDGE_133_FULL,
+            userAgent = winEdgeUa(),
+            platform = "Win32",
+            cores = 8,
+            memory = 8,
+            maxTouchPoints = 0,
+            architecture = "x86",
+            screen = ScreenSpec(1366, 768, 1.0),
+            webgl = WebGlSpec(
+                "Google Inc. (Intel)",
+                "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"
+            )
+        ),
+        ProfilePreset(
+            label = "Windows 11 • RTX 4060",
+            manufacturer = "PC",
+            model = "Desktop Win11",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.WINDOWS,
+            osVersion = "11",
+            browserFamily = BrowserFamily.FIREFOX,
+            browserMajor = "135",
+            browserFull = FIREFOX_135_FULL,
+            userAgent = winFirefoxUa(),
+            platform = "Win32",
+            cores = 12,
+            memory = 16,
+            maxTouchPoints = 0,
+            architecture = "x86",
+            screen = ScreenSpec(1920, 1080, 1.0),
+            webgl = WebGlSpec(
+                "Mozilla",
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11 vs_5_0 ps_5_0)"
+            )
+        ),
+        ProfilePreset(
+            label = "Windows 11 • Radeon RX 7800 XT",
+            manufacturer = "PC",
+            model = "Desktop Win11 QHD",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.WINDOWS,
+            osVersion = "11",
+            browserFamily = BrowserFamily.FIREFOX,
+            browserMajor = "135",
+            browserFull = FIREFOX_135_FULL,
+            userAgent = winFirefoxUa(),
+            platform = "Win32",
+            cores = 16,
+            memory = 32,
+            maxTouchPoints = 0,
+            architecture = "x86",
+            screen = ScreenSpec(2560, 1440, 1.0),
+            webgl = WebGlSpec(
+                "Mozilla",
+                "ANGLE (AMD, AMD Radeon RX 7800 XT Direct3D11 vs_5_0 ps_5_0)"
+            )
+        ),
+        ProfilePreset(
+            label = "Windows 10 • Radeon RX 6600",
+            manufacturer = "PC",
+            model = "Desktop Win10",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.WINDOWS,
+            osVersion = "10",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = winChromeUa(CHROME_133_FULL),
+            platform = "Win32",
+            cores = 8,
+            memory = 16,
+            maxTouchPoints = 0,
+            architecture = "x86",
+            screen = ScreenSpec(1920, 1080, 1.0),
+            webgl = WebGlSpec(
+                "Google Inc. (AMD)",
+                "ANGLE (AMD, AMD Radeon RX 6600 Direct3D11 vs_5_0 ps_5_0, D3D11)"
+            )
+        ),
+        ProfilePreset(
+            label = "Windows 10 • Intel UHD 620",
+            manufacturer = "Dell",
+            model = "Dell Latitude 5400",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.WINDOWS,
+            osVersion = "10",
+            browserFamily = BrowserFamily.FIREFOX,
+            browserMajor = "135",
+            browserFull = FIREFOX_135_FULL,
+            userAgent = winFirefoxUa(),
+            platform = "Win32",
+            cores = 8,
+            memory = 8,
+            maxTouchPoints = 0,
+            architecture = "x86",
+            screen = ScreenSpec(1366, 768, 1.0),
+            webgl = WebGlSpec(
+                "Mozilla",
+                "ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0)"
+            )
+        ),
+
+        // ==================== macOS SONOMA / SEQUOIA DESKTOP (6 presets) ====================
+        ProfilePreset(
+            label = "MacBook Air M2 • Sequoia",
+            manufacturer = "Apple",
+            model = "Mac14,2",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.MACOS,
+            osVersion = "15.2",
+            browserFamily = BrowserFamily.SAFARI,
+            browserMajor = "18",
+            browserFull = "18.2",
+            userAgent = macSafariUa("10_15_7", "18.2"),
+            platform = "MacIntel",
+            cores = 8,
+            memory = 16,
+            maxTouchPoints = 0,
+            architecture = "arm",
+            screen = ScreenSpec(1440, 900, 2.0),
+            webgl = WebGlSpec("Apple Inc.", "Apple GPU")
+        ),
+        ProfilePreset(
+            label = "MacBook Air M2 • Sequoia",
+            manufacturer = "Apple",
+            model = "Mac14,2",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.MACOS,
+            osVersion = "15.2",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = macChromeUa(CHROME_133_FULL),
+            platform = "MacIntel",
+            cores = 8,
+            memory = 16,
+            maxTouchPoints = 0,
+            architecture = "arm",
+            screen = ScreenSpec(1440, 900, 2.0),
+            webgl = WebGlSpec("Google Inc. (Apple)", "ANGLE (Apple, Apple M2, OpenGL 4.1)")
+        ),
+        ProfilePreset(
+            label = "MacBook Pro M3 • Sequoia",
+            manufacturer = "Apple",
+            model = "Mac15,6",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.MACOS,
+            osVersion = "15.3",
+            browserFamily = BrowserFamily.SAFARI,
+            browserMajor = "18",
+            browserFull = "18.3",
+            userAgent = macSafariUa("10_15_7", "18.3"),
+            platform = "MacIntel",
+            cores = 12,
+            memory = 18,
+            maxTouchPoints = 0,
+            architecture = "arm",
+            screen = ScreenSpec(1728, 1117, 2.0),
+            webgl = WebGlSpec("Apple Inc.", "Apple GPU")
+        ),
+        ProfilePreset(
+            label = "MacBook Pro M3 • Sequoia",
+            manufacturer = "Apple",
+            model = "Mac15,6",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.MACOS,
+            osVersion = "15.3",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = macChromeUa(CHROME_133_FULL),
+            platform = "MacIntel",
+            cores = 12,
+            memory = 18,
+            maxTouchPoints = 0,
+            architecture = "arm",
+            screen = ScreenSpec(1728, 1117, 2.0),
+            webgl = WebGlSpec("Google Inc. (Apple)", "ANGLE (Apple, Apple M3, OpenGL 4.1)")
+        ),
+        ProfilePreset(
+            label = "MacBook Air M2 • Sonoma",
+            manufacturer = "Apple",
+            model = "Mac14,2",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.MACOS,
+            osVersion = "14.7",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = macChromeUa(CHROME_133_FULL),
+            platform = "MacIntel",
+            cores = 8,
+            memory = 8,
+            maxTouchPoints = 0,
+            architecture = "arm",
+            screen = ScreenSpec(1440, 900, 2.0),
+            webgl = WebGlSpec("Google Inc. (Apple)", "ANGLE (Apple, Apple M2, OpenGL 4.1)")
+        ),
+        ProfilePreset(
+            label = "MacBook Pro M3 • Sonoma",
+            manufacturer = "Apple",
+            model = "Mac15,6",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.MACOS,
+            osVersion = "14.7",
+            browserFamily = BrowserFamily.FIREFOX,
+            browserMajor = "135",
+            browserFull = FIREFOX_135_FULL,
+            userAgent = macFirefoxUa(),
+            platform = "MacIntel",
+            cores = 12,
+            memory = 18,
+            maxTouchPoints = 0,
+            architecture = "arm",
+            screen = ScreenSpec(1728, 1117, 2.0),
+            webgl = WebGlSpec("Apple", "Apple M3")
+        ),
+
+        // ==================== LINUX DESKTOP (1 preset) ====================
+        ProfilePreset(
+            label = "Ubuntu Desktop • RTX 3060",
+            manufacturer = "Linux",
+            model = "x86_64 Workstation",
+            deviceCategory = DeviceCategory.DESKTOP,
+            osFamily = OsFamily.LINUX,
+            osVersion = "6.8",
+            browserFamily = BrowserFamily.CHROME,
+            browserMajor = "133",
+            browserFull = CHROME_133_FULL,
+            userAgent = linuxChromeUa(CHROME_133_FULL),
+            platform = "Linux x86_64",
+            cores = 12,
+            memory = 16,
+            maxTouchPoints = 0,
+            architecture = "x86",
+            screen = ScreenSpec(1920, 1080, 1.0),
+            webgl = WebGlSpec(
+                "Google Inc. (NVIDIA)",
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060/PCIe/SSE2, OpenGL 4.5.0)"
             )
         )
     )
 
-    fun generate(countryCode: String? = null, existingId: String? = null): DeviceProfile {
+    val presetCount: Int
+        get() = profilePresets.size
+
+    fun generate(
+        countryCode: String? = null,
+        existingId: String? = null,
+        deviceCategoryFilter: DeviceCategoryFilter = DeviceCategoryFilter.ALL,
+        browserFilter: BrowserFilter = BrowserFilter.ANY
+    ): DeviceProfile {
         val country = if (countryCode.isNullOrBlank()) {
             countries[random.nextInt(countries.size)]
         } else {
@@ -270,27 +997,9 @@ object AndroidProfileGenerator {
                 ?: countries[random.nextInt(countries.size)]
         }
 
-        val device = pickDeviceForRegion(country.code)
-        val (chromeMajor, chromeFull) = chromeVersions[random.nextInt(chromeVersions.size)]
-
-        val userAgent =
-            "Mozilla/5.0 (Linux; Android ${device.androidVersion}; ${device.model}) " +
-                "AppleWebKit/537.36 (KHTML, like Gecko) " +
-                "Chrome/$chromeFull Mobile Safari/537.36"
-
-        return DeviceProfile(
-            id = existingId ?: UUID.randomUUID().toString(),
-            label = device.label,
-            manufacturer = device.manufacturer,
-            model = device.model,
-            androidVersion = device.androidVersion,
-            chromeMajor = chromeMajor,
-            chromeFull = chromeFull,
-            userAgent = userAgent,
-            platform = "Linux armv81",
-            cores = device.cores,
-            memory = device.memory,
-            screen = device.screen,
+        val preset = pickPreset(deviceCategoryFilter, browserFilter)
+        return buildProfileFromPreset(
+            preset = preset,
             locale = LocaleSpec(
                 countryCode = country.code,
                 countryName = country.nameRu,
@@ -300,68 +1009,91 @@ object AndroidProfileGenerator {
                 timezone = country.timezone,
                 timezoneOffset = country.timezoneOffset
             ),
-            webgl = device.webgl,
-            noise = generateNoise(),
-            layers = MaskingLayers(),
-            createdAtMillis = System.currentTimeMillis()
+            existingId = existingId
         )
     }
 
     /**
      * Synchronizes an existing profile (or creates one) using live IP/VPN geolocation from ipwho.is,
-     * applying the real timezone, regional locale/flag, and a region-appropriate Android device model.
+     * applying the real timezone, regional locale/flag, and matching device category/browser.
      */
-    fun generateForGeo(geo: IpGeoResult, existing: DeviceProfile?): DeviceProfile {
-        val code = geo.countryCode.uppercase()
+    fun generateForGeo(
+        geo: IpGeoResult,
+        existing: DeviceProfile?,
+        deviceCategoryFilter: DeviceCategoryFilter = DeviceCategoryFilter.ALL,
+        browserFilter: BrowserFilter = BrowserFilter.ANY
+    ): DeviceProfile {
         val localeSpec = buildLocaleFromGeo(geo)
-        val device = pickDeviceForRegion(code)
-        val (chromeMajor, chromeFull) = chromeVersions[random.nextInt(chromeVersions.size)]
+        val effectiveCategory = when {
+            deviceCategoryFilter != DeviceCategoryFilter.ALL -> deviceCategoryFilter
+            existing?.isDesktop == true -> DeviceCategoryFilter.DESKTOP
+            existing != null -> DeviceCategoryFilter.MOBILE
+            else -> DeviceCategoryFilter.ALL
+        }
+        val preset = pickPreset(effectiveCategory, browserFilter)
 
-        val userAgent =
-            "Mozilla/5.0 (Linux; Android ${device.androidVersion}; ${device.model}) " +
-                "AppleWebKit/537.36 (KHTML, like Gecko) " +
-                "Chrome/$chromeFull Mobile Safari/537.36"
-
-        return DeviceProfile(
-            id = existing?.id ?: UUID.randomUUID().toString(),
-            label = device.label,
-            manufacturer = device.manufacturer,
-            model = device.model,
-            androidVersion = device.androidVersion,
-            chromeMajor = chromeMajor,
-            chromeFull = chromeFull,
-            userAgent = userAgent,
-            platform = "Linux armv81",
-            cores = device.cores,
-            memory = device.memory,
-            screen = device.screen,
+        return buildProfileFromPreset(
+            preset = preset,
             locale = localeSpec,
-            webgl = device.webgl,
+            existingId = existing?.id
+        ).copy(
             noise = existing?.noise ?: generateNoise(),
             layers = existing?.layers ?: MaskingLayers(),
             proxyAddress = existing?.proxyAddress ?: "",
             detectedIp = geo.ip,
-            detectedCountryLabel = "${localeSpec.flag} ${localeSpec.countryName} (${localeSpec.countryCode})",
+            detectedCountryLabel = "${localeSpec.flag} ${localeSpec.countryName} (${localeSpec.countryCode})"
+        )
+    }
+
+    private fun buildProfileFromPreset(
+        preset: ProfilePreset,
+        locale: LocaleSpec,
+        existingId: String?
+    ): DeviceProfile {
+        return DeviceProfile(
+            id = existingId ?: UUID.randomUUID().toString(),
+            label = preset.label,
+            manufacturer = preset.manufacturer,
+            model = preset.model,
+            androidVersion = preset.osVersion,
+            chromeMajor = preset.browserMajor,
+            chromeFull = preset.browserFull,
+            userAgent = preset.userAgent,
+            platform = preset.platform,
+            cores = preset.cores,
+            memory = preset.memory,
+            screen = preset.screen,
+            locale = locale,
+            webgl = preset.webgl,
+            noise = generateNoise(),
+            layers = MaskingLayers(),
+            deviceCategory = preset.deviceCategory,
+            osFamily = preset.osFamily,
+            osVersion = preset.osVersion,
+            browserFamily = preset.browserFamily,
+            browserMajor = preset.browserMajor,
+            browserFull = preset.browserFull,
+            maxTouchPoints = preset.maxTouchPoints,
+            architecture = preset.architecture,
             createdAtMillis = System.currentTimeMillis()
         )
     }
 
-    private fun pickDeviceForRegion(countryCode: String): DeviceTemplate {
-        val preferredLabels: Set<String> = when (countryCode.uppercase()) {
-            "US", "CA", "GB", "AU" -> setOf(
-                "Pixel 9 Pro", "Pixel 8a", "Galaxy S24 Ultra", "OnePlus 12", "Motorola Edge 50 Pro"
-            )
-            "JP" -> setOf(
-                "Sony Xperia 1 VI", "Pixel 9 Pro", "Pixel 8a", "Galaxy S24 Ultra"
-            )
-            "DE", "FR", "NL", "PL", "CH", "AT", "BE", "SE", "FI", "NO", "ES", "IT", "CZ" -> setOf(
-                "Galaxy S24 Ultra", "Galaxy A55 5G", "Xiaomi 14", "Nothing Phone (2)", "Pixel 9 Pro", "POCO F6 Pro"
-            )
-            else -> setOf(
-                "Galaxy S24 Ultra", "Galaxy A55 5G", "Xiaomi 14", "POCO F6 Pro", "OnePlus 12", "Motorola Edge 50 Pro"
-            )
+    private fun pickPreset(
+        categoryFilter: DeviceCategoryFilter,
+        browserFilter: BrowserFilter
+    ): ProfilePreset {
+        val byCategory = when (categoryFilter) {
+            DeviceCategoryFilter.ALL -> profilePresets
+            DeviceCategoryFilter.MOBILE -> profilePresets.filter { it.deviceCategory == DeviceCategory.MOBILE }
+            DeviceCategoryFilter.DESKTOP -> profilePresets.filter { it.deviceCategory == DeviceCategory.DESKTOP }
         }
-        val pool = deviceTemplates.filter { it.label in preferredLabels }.ifEmpty { deviceTemplates }
+        val exact = byCategory.filter { browserFilter.matches(it.browserFamily) }
+        val pool = when {
+            exact.isNotEmpty() -> exact
+            byCategory.isNotEmpty() -> byCategory
+            else -> profilePresets
+        }
         return pool[random.nextInt(pool.size)]
     }
 

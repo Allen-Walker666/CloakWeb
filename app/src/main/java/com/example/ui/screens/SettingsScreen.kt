@@ -1367,7 +1367,7 @@ private fun AdvancedAntiDetectContent(
         AdvancedLayerItem(
             title = stringResource(R.string.masking_layer_client_hints),
             description = stringResource(R.string.masking_layer_client_hints_desc),
-            preview = "Chrome ${profile.chromeFull} • ${profile.model} • Android ${profile.androidVersion}.0.0",
+            preview = "${profile.browserFamily.displayName} ${profile.browserFull} • ${profile.osDisplayLabel} • touch=${profile.maxTouchPoints}",
             checked = profile.layers.clientHints,
             testTag = "switch_layer_client_hints",
             onCheckedChange = { onToggleLayer(MaskingLayerType.CLIENT_HINTS, it) }

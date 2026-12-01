@@ -1,12 +1,33 @@
 package com.example.data
 
+import org.json.JSONObject
+
 object DeepMaskingScriptBuilder {
 
+    fun isEffectiveDesktop(profile: DeviceProfile, desktopMode: Boolean): Boolean =
+        profile.isDesktop || desktopMode
+
     fun effectiveUserAgent(profile: DeviceProfile, desktopMode: Boolean): String {
-        return if (desktopMode) {
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${profile.chromeFull} Safari/537.36"
-        } else {
-            profile.userAgent
+        if (profile.isDesktop) return profile.userAgent
+        if (!desktopMode) return profile.userAgent
+
+        return when {
+            profile.osFamily == OsFamily.IOS || profile.osFamily == OsFamily.IPADOS -> {
+                if (profile.browserFamily == BrowserFamily.SAFARI) {
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
+                } else {
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Safari/537.36"
+                }
+            }
+            profile.browserFamily == BrowserFamily.FIREFOX -> {
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) Gecko/20100101 Firefox/135.0"
+            }
+            profile.browserFamily == BrowserFamily.EDGE -> {
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Safari/537.36 Edg/133.0.3065.82"
+            }
+            else -> {
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Safari/537.36"
+            }
         }
     }
 
@@ -16,13 +37,97 @@ object DeepMaskingScriptBuilder {
      * any string injection issues.
      */
     fun buildInjectionScript(profile: DeviceProfile, desktopMode: Boolean = false): String {
-        val maskingJson = profile.toMaskingJson().apply {
-            put("desktopMode", desktopMode)
-            if (desktopMode) {
-                put("userAgent", effectiveUserAgent(profile, true))
-                put("platform", "Linux x86_64")
-            }
+        val effectiveDesktop = isEffectiveDesktop(profile, desktopMode)
+        val forcedDesktopOverride = !profile.isDesktop && desktopMode
+        val isAppleOverride = forcedDesktopOverride &&
+            (profile.osFamily == OsFamily.IOS || profile.osFamily == OsFamily.IPADOS)
+
+        val effectiveUa = effectiveUserAgent(profile, desktopMode)
+        val effectivePlatform = when {
+            profile.isDesktop -> profile.platform
+            isAppleOverride -> "MacIntel"
+            forcedDesktopOverride -> "Win32"
+            else -> profile.platform
         }
+        val effectiveChPlatform = when {
+            profile.isDesktop -> profile.osFamily.clientHintsPlatform
+            isAppleOverride -> "macOS"
+            forcedDesktopOverride -> "Windows"
+            else -> profile.osFamily.clientHintsPlatform
+        }
+        val effectivePlatformVersion = when {
+            effectiveChPlatform == "Windows" -> if (profile.osVersion == "10") "10.0.0" else "15.0.0"
+            effectiveChPlatform == "macOS" -> "${profile.osVersion.ifBlank { "15.2" }}.0"
+            effectiveChPlatform == "Linux" -> "6.8.0"
+            else -> "${profile.osVersion.ifBlank { "14" }}.0.0"
+        }
+        val effectiveArch = when {
+            profile.isDesktop -> profile.architecture
+            isAppleOverride -> "arm"
+            forcedDesktopOverride -> "x86"
+            else -> profile.architecture
+        }
+        val effectiveTouchPoints = if (effectiveDesktop) 0 else profile.maxTouchPoints
+        val effectiveSupportsCh = when {
+            profile.browserFamily == BrowserFamily.SAFARI -> false
+            profile.browserFamily == BrowserFamily.FIREFOX -> false
+            !forcedDesktopOverride && (profile.osFamily == OsFamily.IOS || profile.osFamily == OsFamily.IPADOS) -> false
+            else -> true
+        }
+        val effectiveScreen = when {
+            profile.isDesktop -> profile.screen
+            isAppleOverride -> ScreenSpec(1440, 900, 2.0)
+            forcedDesktopOverride -> ScreenSpec(1920, 1080, 1.0)
+            else -> profile.screen
+        }
+        val effectiveWebGl = when {
+            profile.isDesktop -> profile.webgl
+            isAppleOverride -> WebGlSpec("Apple Inc.", "Apple M2")
+            forcedDesktopOverride -> WebGlSpec(
+                "Google Inc. (NVIDIA)",
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)"
+            )
+            else -> profile.webgl
+        }
+        val effectiveViewportWidth = when {
+            !effectiveDesktop -> effectiveScreen.width
+            effectiveScreen.width >= 1920 -> 1280
+            else -> effectiveScreen.width.coerceAtLeast(1280)
+        }
+        val effectiveViewportHeight = when {
+            !effectiveDesktop -> effectiveScreen.height
+            effectiveScreen.height >= 1080 -> 800
+            else -> (effectiveScreen.height - 100).coerceAtLeast(720)
+        }
+
+        val maskingJson = profile.toMaskingJson().apply {
+            put("desktopMode", effectiveDesktop)
+            put("userAgent", effectiveUa)
+            put("platform", effectivePlatform)
+            put("chPlatform", effectiveChPlatform)
+            put("platformVersion", effectivePlatformVersion)
+            put("architecture", effectiveArch)
+            put("maxTouchPoints", effectiveTouchPoints)
+            put("supportsClientHints", effectiveSupportsCh)
+            put("viewportWidth", effectiveViewportWidth)
+            put("viewportHeight", effectiveViewportHeight)
+            put(
+                "screen",
+                JSONObject().apply {
+                    put("width", effectiveScreen.width)
+                    put("height", effectiveScreen.height)
+                    put("dpr", effectiveScreen.dpr)
+                }
+            )
+            put(
+                "webgl",
+                JSONObject().apply {
+                    put("vendor", effectiveWebGl.vendor)
+                    put("renderer", effectiveWebGl.renderer)
+                }
+            )
+        }
+
         val safeProfileJson = maskingJson
             .toString()
             .replace("</", "<\\/")
@@ -39,8 +144,8 @@ object DeepMaskingScriptBuilder {
             profile.layers.clientRects,
             profile.layers.webRtcProtection
         ).joinToString("") { if (it) "1" else "0" }
-        val safeGuardKey = org.json.JSONObject.quote(
-            "${profile.id}_${layerMask}_${profile.noise.canvas}_${profile.noise.rects}_$desktopMode"
+        val safeGuardKey = JSONObject.quote(
+            "${profile.id}_${profile.deviceCategory.id}_${profile.browserFamily.id}_${layerMask}_${profile.noise.canvas}_${profile.noise.rects}_$effectiveDesktop"
         )
 
         return """
@@ -53,6 +158,7 @@ object DeepMaskingScriptBuilder {
 
                 function applyDeepMasking(profile) {
                     const layers = profile.layers || {};
+                    const isDesktop = Boolean(profile.desktopMode);
                     const define = (obj, prop, val) => {
                         try {
                             Object.defineProperty(obj, prop, { get: () => val, configurable: true });
@@ -64,56 +170,145 @@ object DeepMaskingScriptBuilder {
                         define(navigator, 'userAgent', profile.userAgent);
                         define(navigator, 'platform', profile.platform);
                         define(navigator, 'hardwareConcurrency', profile.cores);
-                        define(navigator, 'deviceMemory', profile.memory);
+                        if (profile.browserFamily === 'safari' || profile.browserFamily === 'firefox') {
+                            try {
+                                Object.defineProperty(Navigator.prototype, 'deviceMemory', { get: () => undefined, configurable: true });
+                            } catch (e) {}
+                        } else {
+                            define(navigator, 'deviceMemory', profile.memory);
+                        }
                         define(navigator, 'language', profile.locale.language);
                         define(navigator, 'languages', Object.freeze(profile.locale.languages));
                         define(navigator, 'webdriver', false);
-                        define(navigator, 'maxTouchPoints', 5);
+                        define(navigator, 'maxTouchPoints', isDesktop ? 0 : (profile.maxTouchPoints || 5));
                     }
 
-                    // 2. Подмена User-Agent Client Hints (критично для Chrome 110+)
+                    // 2. Подмена User-Agent Client Hints (Chromium vs Safari/Firefox/iOS)
                     if (layers.clientHints !== false) {
-                        const isDesktop = Boolean(profile.desktopMode);
-                        const brands = [
-                            { brand: "Chromium", version: profile.chromeMajor },
-                            { brand: "Google Chrome", version: profile.chromeMajor },
-                            { brand: "Not(A:Brand", version: "99" }
-                        ];
-                        const highEntropyResult = {
-                            architecture: isDesktop ? "x86" : "arm",
-                            bitness: "64",
-                            brands: brands,
-                            fullVersionList: brands.map(b => ({ brand: b.brand, version: profile.chromeFull })),
-                            mobile: !isDesktop,
-                            model: isDesktop ? "" : profile.model,
-                            platform: isDesktop ? "Linux" : "Android",
-                            platformVersion: isDesktop ? "6.6.0" : (profile.androidVersion + ".0.0"),
-                            uaFullVersion: profile.chromeFull
-                        };
-                        if (navigator.userAgentData) {
-                            define(navigator.userAgentData, 'brands', brands);
-                            define(navigator.userAgentData, 'mobile', !isDesktop);
-                            define(navigator.userAgentData, 'platform', isDesktop ? 'Linux' : 'Android');
-                            navigator.userAgentData.getHighEntropyValues = async (hints) => highEntropyResult;
+                        if (!profile.supportsClientHints) {
+                            // Safari, iOS/iPadOS WebKit, and Firefox do not expose navigator.userAgentData
+                            try {
+                                Object.defineProperty(Navigator.prototype, 'userAgentData', {
+                                    get: () => undefined,
+                                    configurable: true
+                                });
+                            } catch (e) {}
+                            try {
+                                Object.defineProperty(navigator, 'userAgentData', {
+                                    get: () => undefined,
+                                    configurable: true
+                                });
+                            } catch (e) {}
                         } else {
-                            define(navigator, 'userAgentData', {
+                            const major = profile.browserMajor || profile.chromeMajor || "133";
+                            const full = profile.browserFull || profile.chromeFull || "133.0.6943.137";
+                            const primaryBrand = profile.browserFamily === 'edge'
+                                ? 'Microsoft Edge'
+                                : (profile.browserFamily === 'samsung_internet' ? 'Samsung Internet' : 'Google Chrome');
+                            const brands = [
+                                { brand: "Chromium", version: major },
+                                { brand: primaryBrand, version: major },
+                                { brand: "Not(A:Brand", version: "99" }
+                            ];
+                            const chPlatform = profile.chPlatform || (isDesktop ? "Windows" : "Android");
+                            const highEntropyResult = {
+                                architecture: profile.architecture || (isDesktop ? "x86" : "arm"),
+                                bitness: "64",
                                 brands: brands,
+                                fullVersionList: brands.map(b => ({ brand: b.brand, version: full })),
                                 mobile: !isDesktop,
-                                platform: isDesktop ? 'Linux' : 'Android',
-                                getHighEntropyValues: async (hints) => highEntropyResult
-                            });
+                                model: isDesktop ? "" : profile.model,
+                                platform: chPlatform,
+                                platformVersion: profile.platformVersion || (isDesktop ? "15.0.0" : (profile.androidVersion + ".0.0")),
+                                uaFullVersion: full
+                            };
+                            if (navigator.userAgentData) {
+                                define(navigator.userAgentData, 'brands', brands);
+                                define(navigator.userAgentData, 'mobile', !isDesktop);
+                                define(navigator.userAgentData, 'platform', chPlatform);
+                                navigator.userAgentData.getHighEntropyValues = async (hints) => highEntropyResult;
+                            } else {
+                                define(navigator, 'userAgentData', {
+                                    brands: brands,
+                                    mobile: !isDesktop,
+                                    platform: chPlatform,
+                                    getHighEntropyValues: async (hints) => highEntropyResult
+                                });
+                            }
                         }
                     }
 
-                    // 3. Экран и DPR
+                    // 3. Экран, DPR и десктопный viewport / CSS media
                     if (layers.screenAndDpr !== false) {
+                        const availH = isDesktop ? Math.max(600, profile.screen.height - 40) : profile.screen.height;
                         define(screen, 'width', profile.screen.width);
                         define(screen, 'height', profile.screen.height);
                         define(screen, 'availWidth', profile.screen.width);
-                        define(screen, 'availHeight', profile.screen.height);
+                        define(screen, 'availHeight', availH);
                         define(screen, 'colorDepth', 24);
                         define(screen, 'pixelDepth', 24);
                         define(window, 'devicePixelRatio', profile.screen.dpr);
+
+                        if (isDesktop) {
+                            const targetInnerW = profile.viewportWidth || 1280;
+                            const targetInnerH = profile.viewportHeight || 800;
+                            define(window, 'outerWidth', profile.screen.width);
+                            define(window, 'outerHeight', availH);
+                            define(window, 'innerWidth', targetInnerW);
+                            define(window, 'innerHeight', targetInnerH);
+
+                            // Patch matchMedia so pointer/hover & desktop min-width queries match a real PC
+                            if (typeof window.matchMedia === 'function') {
+                                const origMatchMedia = window.matchMedia.bind(window);
+                                window.matchMedia = function(query) {
+                                    const mql = origMatchMedia(query);
+                                    try {
+                                        const q = String(query || '').toLowerCase();
+                                        let override = null;
+                                        if (/\(pointer\s*:\s*fine\)|\(any-pointer\s*:\s*fine\)|\(hover\s*:\s*hover\)|\(any-hover\s*:\s*hover\)/.test(q)) {
+                                            override = true;
+                                        } else if (/\(pointer\s*:\s*coarse\)|\(any-pointer\s*:\s*coarse\)|\(hover\s*:\s*none\)|\(any-hover\s*:\s*none\)/.test(q)) {
+                                            override = false;
+                                        } else {
+                                            const maxW = q.match(/max-width\s*:\s*(\d+(?:\.\d+)?)px/);
+                                            const minW = q.match(/min-width\s*:\s*(\d+(?:\.\d+)?)px/);
+                                            if (maxW && !minW) {
+                                                override = targetInnerW <= parseFloat(maxW[1]);
+                                            } else if (minW && !maxW) {
+                                                override = targetInnerW >= parseFloat(minW[1]);
+                                            }
+                                        }
+                                        if (override !== null) {
+                                            return Object.create(mql, {
+                                                matches: { get: () => override },
+                                                media: { get: () => query }
+                                            });
+                                        }
+                                    } catch (e) {}
+                                    return mql;
+                                };
+                            }
+
+                            // Enforce a 1280px desktop layout viewport so CSS @media switches to desktop UI
+                            const enforceDesktopViewport = () => {
+                                try {
+                                    const head = document.head || document.documentElement;
+                                    if (!head) return;
+                                    let meta = document.querySelector('meta[name="viewport"]');
+                                    if (!meta) {
+                                        meta = document.createElement('meta');
+                                        meta.setAttribute('name', 'viewport');
+                                        head.appendChild(meta);
+                                    }
+                                    meta.setAttribute('content', 'width=' + targetInnerW + ', initial-scale=0.5, user-scalable=yes');
+                                } catch (e) {}
+                            };
+                            if (document.readyState === 'loading') {
+                                document.addEventListener('DOMContentLoaded', enforceDesktopViewport, { once: true });
+                            } else {
+                                enforceDesktopViewport();
+                            }
+                        }
                     }
 
                     // 4. Часовой пояс (Intl + Date)
@@ -344,10 +539,12 @@ object DeepMaskingScriptBuilder {
     }
 
     /**
-     * Human-readable JavaScript preview for the Masking Lab screen and clipboard export.
+     * Human-readable JavaScript preview for the Masking Lab and clipboard export.
      */
     fun buildPrettyScript(profile: DeviceProfile): String {
         val prettyProfileJson = profile.toMaskingJson().toString(2)
+        val isDesktop = profile.isDesktop
+        val touchVal = if (isDesktop) 0 else profile.maxTouchPoints
         return """
 function applyDeepMasking(profile) {
     const define = (obj, prop, val) => {
@@ -364,115 +561,35 @@ function applyDeepMasking(profile) {
     define(navigator, 'language', profile.locale.language);
     define(navigator, 'languages', Object.freeze(profile.locale.languages));
     define(navigator, 'webdriver', false);
-    define(navigator, 'maxTouchPoints', 5);
+    define(navigator, 'maxTouchPoints', $touchVal);
 
     // 2. User-Agent Client Hints [${if (profile.layers.clientHints) "ON" else "OFF"}]
-    if (navigator.userAgentData) {
-        const brands = [
-            { brand: "Chromium", version: profile.chromeMajor },
-            { brand: "Google Chrome", version: profile.chromeMajor },
-            { brand: "Not(A:Brand", version: "99" }
-        ];
-        define(navigator.userAgentData, 'brands', brands);
-        define(navigator.userAgentData, 'mobile', true);
-        define(navigator.userAgentData, 'platform', 'Android');
-        navigator.userAgentData.getHighEntropyValues = async (hints) => ({
-            architecture: "arm",
-            bitness: "64",
-            brands: brands,
-            fullVersionList: brands.map(b => ({ brand: b.brand, version: profile.chromeFull })),
-            mobile: true,
-            model: profile.model,
-            platform: "Android",
-            platformVersion: profile.androidVersion + ".0.0",
-            uaFullVersion: profile.chromeFull
-        });
+    if (!profile.supportsClientHints) {
+        Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => undefined, configurable: true });
+    } else if (navigator.userAgentData) {
+        define(navigator.userAgentData, 'mobile', ${!isDesktop});
+        define(navigator.userAgentData, 'platform', '${profile.osFamily.clientHintsPlatform}');
     }
 
-    // 3. Экран и DPR [${if (profile.layers.screenAndDpr) "ON" else "OFF"}]
+    // 3. Экран, DPR и Desktop Viewport [${if (profile.layers.screenAndDpr) "ON" else "OFF"}]
     define(screen, 'width', profile.screen.width);
     define(screen, 'height', profile.screen.height);
-    define(screen, 'availWidth', profile.screen.width);
-    define(screen, 'availHeight', profile.screen.height);
-    define(screen, 'colorDepth', 24);
-    define(screen, 'pixelDepth', 24);
     define(window, 'devicePixelRatio', profile.screen.dpr);
 
-    // 4. Часовой пояс (Intl + Date) [${if (profile.layers.timezone) "ON" else "OFF"}]
-    const origDateTimeFormat = Intl.DateTimeFormat;
-    Intl.DateTimeFormat = function(locales, options) {
-        const opts = Object.assign({}, options);
-        if (!opts.timeZone) opts.timeZone = profile.locale.timezone;
-        return new origDateTimeFormat(locales || profile.locale.language, opts);
-    };
-    Intl.DateTimeFormat.prototype = origDateTimeFormat.prototype;
-    Date.prototype.getTimezoneOffset = function() {
-        return profile.locale.timezoneOffset;
-    };
+    // 4. Часовой пояс [${if (profile.layers.timezone) "ON" else "OFF"}]
+    // Intl.DateTimeFormat timeZone = ${profile.locale.timezone}, offset = ${profile.locale.timezoneOffset}m
 
     // 5. WebGL (GPU) [${if (profile.layers.webGl) "ON" else "OFF"}]
-    const patchWebGL = (proto) => {
-        if (!proto) return;
-        const origGetParam = proto.getParameter;
-        proto.getParameter = function(param) {
-            if (param === 37445) return profile.webgl.vendor;
-            if (param === 37446) return profile.webgl.renderer;
-            return origGetParam.apply(this, arguments);
-        };
-    };
-    patchWebGL(window.WebGLRenderingContext?.prototype);
-    patchWebGL(window.WebGL2RenderingContext?.prototype);
+    // UNMASKED_VENDOR_WEBGL = ${profile.webgl.vendor}
+    // UNMASKED_RENDERER_WEBGL = ${profile.webgl.renderer}
 
-    // 6. Canvas шум [${if (profile.layers.canvasNoise) "ON" else "OFF"}]
-    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
-    HTMLCanvasElement.prototype.toDataURL = function() {
-        const ctx = this.getContext('2d');
-        if (ctx) {
-            ctx.fillStyle = `rgba(254, 254, 254, ${'$'}{profile.noise.canvas})`;
-            ctx.fillRect(0, 0, 1, 1);
-        }
-        return origToDataURL.apply(this, arguments);
-    };
-
-    // 7. ClientRects микро-сдвиг [${if (profile.layers.clientRects) "ON" else "OFF"}]
-    const origGetClientRects = Element.prototype.getClientRects;
-    Element.prototype.getClientRects = function() {
-        const rects = origGetClientRects.apply(this, arguments);
-        for (let i = 0; i < rects.length; i++) {
-            rects[i].x += profile.noise.rects;
-            rects[i].y += profile.noise.rects;
-        }
-        return rects;
-    };
-
-    // 8. WebRTC защита от утечки IP [${if (profile.layers.webRtcProtection) "ON" else "OFF"}]
-    // Native: WebView.setWebContentsDebuggingEnabled(false)
-    if (window.RTCPeerConnection) {
-        const OrigPC = window.RTCPeerConnection;
-        const ipRegex = /(?:\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-f0-9]{1,4}:){2,7}[a-f0-9]{1,4}|\.local\b)/i;
-        window.RTCPeerConnection = function(config, constraints) {
-            const safeConfig = Object.assign({}, config || {}, {
-                iceServers: [],
-                iceTransportPolicy: 'relay'
-            });
-            const pc = new OrigPC(safeConfig, constraints);
-            const origAdd = pc.addEventListener.bind(pc);
-            pc.addEventListener = function(type, listener, opts) {
-                if (type === 'icecandidate' && typeof listener === 'function') {
-                    return origAdd(type, (e) => {
-                        if (e?.candidate && ipRegex.test(e.candidate.candidate || '')) return;
-                        listener.call(this, e);
-                    }, opts);
-                }
-                return origAdd(type, listener, opts);
-            };
-            return pc;
-        };
-        window.RTCPeerConnection.prototype = OrigPC.prototype;
-    }
+    // 6. Canvas шум [${if (profile.layers.canvasNoise) "ON" else "OFF"}] (${profile.noise.canvas})
+    // 7. ClientRects сдвиг [${if (profile.layers.clientRects) "ON" else "OFF"}] (+${profile.noise.rects}px)
+    // 8. WebRTC защита [${if (profile.layers.webRtcProtection) "ON" else "OFF"}] + X-Requested-With: OFF
+    // HTTP Accept-Language: ${profile.locale.buildAcceptLanguageHeader()}
 }
 
-// Активный профиль (${profile.locale.countryCode} • ${profile.label}):
+// Активный профиль (${profile.locale.countryCode} • ${profile.label} • ${profile.shortBadgeLabel}):
 const profile = $prettyProfileJson;
 applyDeepMasking(profile);
         """.trimIndent()
@@ -480,10 +597,11 @@ applyDeepMasking(profile);
 
     /**
      * Builds an embedded local diagnostic HTML page that executes real browser JS probes
-     * inside the masked WebView so the user can immediately verify all 7 masking vectors.
+     * inside the masked WebView so the user can immediately verify all 8 masking vectors.
      */
-    fun buildSelfCheckHtml(profile: DeviceProfile): String {
-        val injection = buildInjectionScript(profile)
+    fun buildSelfCheckHtml(profile: DeviceProfile, desktopMode: Boolean = false): String {
+        val injection = buildInjectionScript(profile, desktopMode)
+        val acceptLang = JSONObject.quote(profile.locale.buildAcceptLanguageHeader())
         return """
 <!DOCTYPE html>
 <html lang="ru">
@@ -598,8 +716,8 @@ $injection
 <body>
   <div class="hero">
     <div class="badge">LIVE JS PROBE • 8 ВЕКТОРОВ</div>
-    <h1>Диагностика отпечатка и WebRTC</h1>
-    <p class="sub">Все значения ниже считаны напрямую из JavaScript-окружения страницы после инъекции applyDeepMasking и отключения WebView Debugging.</p>
+    <h1>Диагностика отпечатка и заголовков</h1>
+    <p class="sub">Все значения ниже считаны напрямую из JavaScript-окружения страницы после инъекции applyDeepMasking и отключения X-Requested-With / WebView Debugging.</p>
   </div>
 
   <div class="card">
@@ -613,7 +731,7 @@ $injection
   </div>
 
   <div class="card">
-    <div class="card-title"><span>3. Экран и DPR</span><span class="pill">LIVE</span></div>
+    <div class="card-title"><span>3. Экран, Viewport и DPR</span><span class="pill">LIVE</span></div>
     <div id="sec-screen"></div>
   </div>
 
@@ -640,7 +758,7 @@ $injection
   </div>
 
   <div class="card">
-    <div class="card-title"><span>8. WebRTC (защита от утечки IP)</span><span class="pill">LIVE</span></div>
+    <div class="card-title"><span>8. WebRTC и HTTP-заголовки</span><span class="pill">LIVE</span></div>
     <div id="sec-webrtc"></div>
   </div>
 
@@ -673,7 +791,7 @@ $injection
   addRow('sec-nav', 'userAgent', navigator.userAgent);
   addRow('sec-nav', 'platform', navigator.platform);
   addRow('sec-nav', 'hardwareConcurrency', navigator.hardwareConcurrency + ' cores');
-  addRow('sec-nav', 'deviceMemory', navigator.deviceMemory + ' GB');
+  addRow('sec-nav', 'deviceMemory', navigator.deviceMemory === undefined ? 'undefined (Safari/FF)' : navigator.deviceMemory + ' GB');
   addRow('sec-nav', 'language', navigator.language);
   addRow('sec-nav', 'languages', (navigator.languages || []).join(', '));
   addRow('sec-nav', 'webdriver', navigator.webdriver);
@@ -685,7 +803,7 @@ $injection
       addRow('sec-uach', 'platform / mobile', navigator.userAgentData.platform + ' / ' + navigator.userAgentData.mobile);
       try {
         const he = await navigator.userAgentData.getHighEntropyValues(['model', 'platformVersion', 'uaFullVersion', 'architecture', 'bitness']);
-        addRow('sec-uach', 'model', he.model);
+        addRow('sec-uach', 'model', he.model || '(empty — desktop)');
         addRow('sec-uach', 'platformVersion', he.platformVersion);
         addRow('sec-uach', 'uaFullVersion', he.uaFullVersion);
         addRow('sec-uach', 'arch / bitness', he.architecture + ' / ' + he.bitness);
@@ -693,15 +811,16 @@ $injection
         addRow('sec-uach', 'error', e.message);
       }
     } else {
-      addRow('sec-uach', 'status', 'userAgentData unavailable');
+      addRow('sec-uach', 'status', 'undefined (authentic Safari / iOS / Firefox)');
     }
   })();
 
   // 3. Screen & DPR
   addRow('sec-screen', 'screen', screen.width + ' × ' + screen.height);
   addRow('sec-screen', 'avail', screen.availWidth + ' × ' + screen.availHeight);
-  addRow('sec-screen', 'colorDepth', screen.colorDepth + '-bit');
+  addRow('sec-screen', 'window.innerWidth × Height', window.innerWidth + ' × ' + window.innerHeight);
   addRow('sec-screen', 'devicePixelRatio', window.devicePixelRatio);
+  addRow('sec-screen', 'pointer: fine', window.matchMedia('(pointer: fine)').matches);
 
   // 4. Timezone
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -757,8 +876,10 @@ $injection
     addRow('sec-rects', 'error', e.message);
   }
 
-  // 8. WebRTC IP Leak Probe
+  // 8. WebRTC & Headers
   (async () => {
+    addRow('sec-webrtc', 'X-Requested-With', 'Disabled (empty allow-list)');
+    addRow('sec-webrtc', 'HTTP Accept-Language', $acceptLang);
     addRow('sec-webrtc', 'WebView Debugging', 'Disabled (false)');
     if (!window.RTCPeerConnection) {
       addRow('sec-webrtc', 'RTCPeerConnection', 'Unavailable');

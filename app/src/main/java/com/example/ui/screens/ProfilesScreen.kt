@@ -24,7 +24,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
@@ -68,6 +70,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AndroidProfileGenerator
+import com.example.data.BrowserFilter
+import com.example.data.DeviceCategoryFilter
 import com.example.data.DeviceProfile
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.viewmodel.CloakUiState
@@ -76,6 +80,8 @@ import com.example.viewmodel.CloakUiState
 fun ProfilesScreen(
     state: CloakUiState,
     onSelectCountry: (String?) -> Unit,
+    onSelectDeviceCategory: (DeviceCategoryFilter) -> Unit,
+    onSelectBrowser: (BrowserFilter) -> Unit,
     onGenerateProfile: () -> Unit,
     onAutoDetectIp: () -> Unit,
     onActivateProfile: (String) -> Unit,
@@ -142,8 +148,12 @@ fun ProfilesScreen(
             item(key = "region_generator") {
                 RegionGeneratorSection(
                     selectedCountryCode = state.selectedCountryCode,
+                    selectedDeviceCategory = state.selectedDeviceCategoryFilter,
+                    selectedBrowser = state.selectedBrowserFilter,
                     isDetectingIp = state.isDetectingIp,
                     onSelectCountry = onSelectCountry,
+                    onSelectDeviceCategory = onSelectDeviceCategory,
+                    onSelectBrowser = onSelectBrowser,
                     onAutoDetectIp = onAutoDetectIp,
                     onGenerateProfile = onGenerateProfile
                 )
@@ -342,7 +352,7 @@ private fun ActiveProfileHeroCard(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    text = "Android ${activeProfile.androidVersion} • Cr ${activeProfile.chromeMajor}",
+                                    text = activeProfile.shortBadgeLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.secondary
                                 )
@@ -470,8 +480,12 @@ private fun ActiveProfileHeroCard(
 @Composable
 private fun RegionGeneratorSection(
     selectedCountryCode: String?,
+    selectedDeviceCategory: DeviceCategoryFilter,
+    selectedBrowser: BrowserFilter,
     isDetectingIp: Boolean,
     onSelectCountry: (String?) -> Unit,
+    onSelectDeviceCategory: (DeviceCategoryFilter) -> Unit,
+    onSelectBrowser: (BrowserFilter) -> Unit,
     onAutoDetectIp: () -> Unit,
     onGenerateProfile: () -> Unit
 ) {
@@ -508,6 +522,21 @@ private fun RegionGeneratorSection(
                         text = stringResource(R.string.profiles_region_header),
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                Surface(
+                    shape = MaterialTheme.shapes.extraSmall,
+                    color = MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.profiles_presets_badge_format,
+                            AndroidProfileGenerator.presetCount
+                        ),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
             }
@@ -548,6 +577,118 @@ private fun RegionGeneratorSection(
                         text = stringResource(R.string.profiles_auto_ip_action),
                         fontWeight = FontWeight.SemiBold
                     )
+                }
+            }
+
+            // Device category filter: All / Mobile / Desktop
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.profiles_device_type_header),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp)
+                )
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item(key = "device_all") {
+                        FilterChip(
+                            selected = selectedDeviceCategory == DeviceCategoryFilter.ALL,
+                            onClick = { onSelectDeviceCategory(DeviceCategoryFilter.ALL) },
+                            label = { Text(stringResource(R.string.profiles_device_type_all)) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Devices,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.primary,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier.testTag("device_type_chip_all")
+                        )
+                    }
+                    item(key = "device_mobile") {
+                        FilterChip(
+                            selected = selectedDeviceCategory == DeviceCategoryFilter.MOBILE,
+                            onClick = { onSelectDeviceCategory(DeviceCategoryFilter.MOBILE) },
+                            label = { Text(stringResource(R.string.profiles_device_type_mobile)) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Smartphone,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.primary,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier.testTag("device_type_chip_mobile")
+                        )
+                    }
+                    item(key = "device_desktop") {
+                        FilterChip(
+                            selected = selectedDeviceCategory == DeviceCategoryFilter.DESKTOP,
+                            onClick = { onSelectDeviceCategory(DeviceCategoryFilter.DESKTOP) },
+                            label = { Text(stringResource(R.string.profiles_device_type_desktop)) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Computer,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.primary,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier.testTag("device_type_chip_desktop")
+                        )
+                    }
+                }
+            }
+
+            // Browser filter: Any / Chrome / Safari / Firefox / Edge
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.profiles_browser_header),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp)
+                )
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val browserItems = listOf(
+                        Triple(BrowserFilter.ANY, R.string.profiles_browser_any, "browser_chip_any"),
+                        Triple(BrowserFilter.CHROME, R.string.profiles_browser_chrome, "browser_chip_chrome"),
+                        Triple(BrowserFilter.SAFARI, R.string.profiles_browser_safari, "browser_chip_safari"),
+                        Triple(BrowserFilter.FIREFOX, R.string.profiles_browser_firefox, "browser_chip_firefox"),
+                        Triple(BrowserFilter.EDGE, R.string.profiles_browser_edge, "browser_chip_edge")
+                    )
+                    items(
+                        items = browserItems,
+                        key = { it.first.id }
+                    ) { (filter, labelRes, tag) ->
+                        FilterChip(
+                            selected = selectedBrowser == filter,
+                            onClick = { onSelectBrowser(filter) },
+                            label = { Text(stringResource(labelRes)) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier.testTag(tag)
+                        )
+                    }
                 }
             }
 
@@ -697,15 +838,30 @@ private fun ProfileSessionCard(
                     Column(modifier = Modifier.weight(1f)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
                                 text = profile.label,
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
+                            if (profile.isDesktop) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.extraSmall,
+                                    color = MaterialTheme.colorScheme.secondaryContainer
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.profiles_desktop_chip),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                             if (isActive) {
                                 Surface(
                                     shape = MaterialTheme.shapes.extraSmall,
@@ -722,7 +878,7 @@ private fun ProfileSessionCard(
                             }
                         }
                         Text(
-                            text = "${profile.locale.countryName} (${profile.locale.language}) • ${profile.model}",
+                            text = "${profile.locale.countryName} (${profile.locale.language}) • ${profile.shortBadgeLabel}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -835,7 +991,7 @@ private fun ProfileSessionCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 TelemetryChip(
-                    icon = Icons.Rounded.Smartphone,
+                    icon = if (profile.isDesktop) Icons.Rounded.Computer else Icons.Rounded.Smartphone,
                     text = "${profile.screen.width}×${profile.screen.height} @${profile.screen.dpr}x",
                     modifier = Modifier.weight(1f)
                 )

@@ -467,6 +467,8 @@ private fun CloakWebApp(
                         ProfilesScreen(
                             state = state,
                             onSelectCountry = viewModel::selectCountryFilter,
+                            onSelectDeviceCategory = viewModel::selectDeviceCategoryFilter,
+                            onSelectBrowser = viewModel::selectBrowserFilter,
                             onGenerateProfile = { viewModel.generateAndActivateProfile() },
                             onAutoDetectIp = viewModel::detectAndSyncActiveProfileWithIp,
                             onActivateProfile = viewModel::activateProfile,

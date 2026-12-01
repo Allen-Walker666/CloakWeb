@@ -2,6 +2,8 @@ package com.example.viewmodel
 
 import android.app.Application
 import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebStorage
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AiModelOption
@@ -11,8 +13,10 @@ import com.example.data.AppLockCrypto
 import com.example.data.AppThemeMode
 import com.example.data.BackupManager
 import com.example.data.BookmarkItem
+import com.example.data.BrowserFilter
 import com.example.data.BrowserSettings
 import com.example.data.BrowserTab
+import com.example.data.DeviceCategoryFilter
 import com.example.data.DeviceProfile
 import com.example.data.GeminiApiClient
 import com.example.data.HistoryEntry
@@ -45,6 +49,8 @@ data class CloakUiState(
     val profiles: List<DeviceProfile> = emptyList(),
     val activeProfileId: String = "",
     val selectedCountryCode: String? = "DE",
+    val selectedDeviceCategoryFilter: DeviceCategoryFilter = DeviceCategoryFilter.ALL,
+    val selectedBrowserFilter: BrowserFilter = BrowserFilter.ANY,
     val settings: BrowserSettings = BrowserSettings(),
     val tabs: List<BrowserTab> = listOf(BrowserTab()),
     val activeTabId: String = "",
@@ -124,16 +130,28 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } else {
                 val webRtcDefault = persisted.settings.defaultWebRtcProtection
-                val initialDe = AndroidProfileGenerator.generate("DE").let {
+                val initialDe = AndroidProfileGenerator.generate(
+                    countryCode = "DE",
+                    deviceCategoryFilter = DeviceCategoryFilter.MOBILE,
+                    browserFilter = BrowserFilter.CHROME
+                ).let {
                     it.copy(layers = it.layers.copy(webRtcProtection = webRtcDefault))
                 }
-                val initialUs = AndroidProfileGenerator.generate("US").let {
+                val initialUsDesktop = AndroidProfileGenerator.generate(
+                    countryCode = "US",
+                    deviceCategoryFilter = DeviceCategoryFilter.DESKTOP,
+                    browserFilter = BrowserFilter.CHROME
+                ).let {
                     it.copy(layers = it.layers.copy(webRtcProtection = webRtcDefault))
                 }
-                val initialGb = AndroidProfileGenerator.generate("GB").let {
+                val initialGbIos = AndroidProfileGenerator.generate(
+                    countryCode = "GB",
+                    deviceCategoryFilter = DeviceCategoryFilter.MOBILE,
+                    browserFilter = BrowserFilter.SAFARI
+                ).let {
                     it.copy(layers = it.layers.copy(webRtcProtection = webRtcDefault))
                 }
-                val initialList = listOf(initialDe, initialUs, initialGb)
+                val initialList = listOf(initialDe, initialUsDesktop, initialGbIos)
                 ProxyHelper.applyProfileProxy(initialDe.proxyAddress)
                 _uiState.update {
                     it.copy(
@@ -463,12 +481,37 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedCountryCode = countryCode) }
     }
 
+    fun selectDeviceCategoryFilter(filter: DeviceCategoryFilter) {
+        _uiState.update { it.copy(selectedDeviceCategoryFilter = filter) }
+    }
+
+    fun selectBrowserFilter(filter: BrowserFilter) {
+        _uiState.update { it.copy(selectedBrowserFilter = filter) }
+    }
+
+    private fun wipeGlobalWebViewStorage() {
+        runCatching {
+            CookieManager.getInstance().apply {
+                removeAllCookies(null)
+                removeSessionCookies(null)
+                flush()
+            }
+            WebStorage.getInstance().deleteAllData()
+        }
+    }
+
     fun generateAndActivateProfile(countryCode: String? = _uiState.value.selectedCountryCode) {
-        val currentSettings = _uiState.value.settings
-        val generated = AndroidProfileGenerator.generate(countryCode)
+        val snapshot = _uiState.value
+        val currentSettings = snapshot.settings
+        val generated = AndroidProfileGenerator.generate(
+            countryCode = countryCode,
+            deviceCategoryFilter = snapshot.selectedDeviceCategoryFilter,
+            browserFilter = snapshot.selectedBrowserFilter
+        )
         val newProfile = generated.copy(
             layers = generated.layers.copy(webRtcProtection = currentSettings.defaultWebRtcProtection)
         )
+        wipeGlobalWebViewStorage()
         ProxyHelper.applyProfileProxy(newProfile.proxyAddress)
         _uiState.update { state ->
             val updated = listOf(newProfile) + state.profiles.take(19)
@@ -476,12 +519,8 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                 profiles = updated,
                 activeProfileId = newProfile.id,
                 profileSyncNonce = state.profileSyncNonce + 1L,
-                sessionWipeNonce = if (state.settings.autoWipeOnProfileSwitch) {
-                    state.sessionWipeNonce + 1L
-                } else {
-                    state.sessionWipeNonce
-                },
-                snackbarMessage = "Создан профиль: ${newProfile.locale.flag} ${newProfile.label} (${newProfile.locale.countryCode})"
+                sessionWipeNonce = state.sessionWipeNonce + 1L,
+                snackbarMessage = "Создан профиль: ${newProfile.locale.flag} ${newProfile.label} (${newProfile.browserFamily.displayName})"
             )
         }
         persistProfiles()
@@ -489,37 +528,55 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
 
     fun activateProfile(profileId: String) {
         val target = _uiState.value.profiles.firstOrNull { it.id == profileId } ?: return
+        val switching = target.id != _uiState.value.activeProfileId
+        if (switching) {
+            wipeGlobalWebViewStorage()
+        }
         ProxyHelper.applyProfileProxy(target.proxyAddress)
         _uiState.update { state ->
             state.copy(
                 activeProfileId = target.id,
                 profileSyncNonce = state.profileSyncNonce + 1L,
-                sessionWipeNonce = if (state.settings.autoWipeOnProfileSwitch) {
-                    state.sessionWipeNonce + 1L
-                } else {
-                    state.sessionWipeNonce
-                },
-                snackbarMessage = "Активен профиль: ${target.locale.flag} ${target.label}"
+                sessionWipeNonce = if (switching) state.sessionWipeNonce + 1L else state.sessionWipeNonce,
+                snackbarMessage = "Активен профиль: ${target.locale.flag} ${target.label} (${target.browserFamily.displayName})"
             )
         }
         persistProfiles()
     }
 
     fun regenerateProfile(profileId: String) {
-        val existing = _uiState.value.profiles.firstOrNull { it.id == profileId } ?: return
+        val snapshot = _uiState.value
+        val existing = snapshot.profiles.firstOrNull { it.id == profileId } ?: return
+        val categoryForRegen = if (snapshot.selectedDeviceCategoryFilter != DeviceCategoryFilter.ALL) {
+            snapshot.selectedDeviceCategoryFilter
+        } else if (existing.isDesktop) {
+            DeviceCategoryFilter.DESKTOP
+        } else {
+            DeviceCategoryFilter.MOBILE
+        }
         val regenerated = AndroidProfileGenerator.generate(
             countryCode = existing.locale.countryCode,
-            existingId = existing.id
+            existingId = existing.id,
+            deviceCategoryFilter = categoryForRegen,
+            browserFilter = snapshot.selectedBrowserFilter
         ).copy(
             layers = existing.layers,
             proxyAddress = existing.proxyAddress
         )
+        if (profileId == snapshot.activeProfileId) {
+            wipeGlobalWebViewStorage()
+        }
         _uiState.update { state ->
             val updated = state.profiles.map { if (it.id == profileId) regenerated else it }
             state.copy(
                 profiles = updated,
                 profileSyncNonce = state.profileSyncNonce + 1L,
-                snackbarMessage = "Профиль обновлён: ${regenerated.label}"
+                sessionWipeNonce = if (profileId == state.activeProfileId) {
+                    state.sessionWipeNonce + 1L
+                } else {
+                    state.sessionWipeNonce
+                },
+                snackbarMessage = "Профиль обновлён: ${regenerated.label} (${regenerated.browserFamily.displayName})"
             )
         }
         persistProfiles()
@@ -578,8 +635,15 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = IpGeoService.fetchCurrentGeo()
             result.onSuccess { geo ->
-                val currentActive = _uiState.value.activeProfile
-                val synced = AndroidProfileGenerator.generateForGeo(geo, currentActive)
+                val snapshot = _uiState.value
+                val currentActive = snapshot.activeProfile
+                val synced = AndroidProfileGenerator.generateForGeo(
+                    geo = geo,
+                    existing = currentActive,
+                    deviceCategoryFilter = snapshot.selectedDeviceCategoryFilter,
+                    browserFilter = snapshot.selectedBrowserFilter
+                )
+                wipeGlobalWebViewStorage()
                 _uiState.update { state ->
                     val updatedList = if (currentActive != null) {
                         state.profiles.map { if (it.id == currentActive.id) synced else it }
@@ -592,6 +656,7 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                         selectedCountryCode = synced.locale.countryCode,
                         isDetectingIp = false,
                         profileSyncNonce = state.profileSyncNonce + 1L,
+                        sessionWipeNonce = state.sessionWipeNonce + 1L,
                         snackbarMessage = "Профиль синхронизирован: ${synced.locale.flag} ${synced.locale.countryName} (${geo.ip}) • ${synced.locale.timezone}"
                     )
                 }
@@ -854,6 +919,7 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun requestSessionWipe() {
+        wipeGlobalWebViewStorage()
         _uiState.update {
             it.copy(
                 sessionWipeNonce = it.sessionWipeNonce + 1L,

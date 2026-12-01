@@ -111,10 +111,21 @@ fun ProfilePassportSheet(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
-                    PassportRow("Модель / Android", "${profile.model} • Android ${profile.androidVersion}")
-                    PassportRow("Chrome Client Hints", "${profile.chromeFull} (Major ${profile.chromeMajor})")
-                    PassportRow("CPU / RAM / Platform", "${profile.cores} cores • ${profile.memory} GB • ${profile.platform}")
+                    val deviceTypeLabel = if (profile.isDesktop) "ПК (Desktop)" else "Смартфон"
+                    val clientHintsStatus = if (
+                        profile.browserFamily.supportsClientHints &&
+                        profile.osFamily != com.example.data.OsFamily.IOS &&
+                        profile.osFamily != com.example.data.OsFamily.IPADOS
+                    ) {
+                        "Client Hints ON (Major ${profile.browserMajor})"
+                    } else {
+                        "userAgentData = undefined"
+                    }
+                    PassportRow("Тип / ОС / Модель", "$deviceTypeLabel • ${profile.osDisplayLabel} (${profile.model})")
+                    PassportRow("Браузер / Client Hints", "${profile.browserFamily.displayName} ${profile.browserFull} • $clientHintsStatus")
+                    PassportRow("CPU / RAM / Touch", "${profile.cores} cores • ${profile.memory} GB • ${profile.platform} • touch=${profile.maxTouchPoints}")
                     PassportRow("Локаль", "${profile.locale.language} (${profile.locale.languages.joinToString(", ")})")
+                    PassportRow("HTTP-заголовки", "Accept-Language: ${profile.locale.buildAcceptLanguageHeader()} • X-Requested-With: OFF")
                     PassportRow("Часовой пояс", "${profile.locale.timezone} (offset ${profile.locale.timezoneOffset}m)")
                     PassportRow("Экран / DPR", "${profile.screen.width}×${profile.screen.height} @ ${profile.screen.dpr}x (24-bit)")
                     PassportRow("WebGL Vendor", profile.webgl.vendor)

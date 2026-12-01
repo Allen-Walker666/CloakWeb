@@ -325,6 +325,7 @@ fun BrowserScreen(
         runCatching {
             CookieManager.getInstance().apply {
                 removeAllCookies(null)
+                removeSessionCookies(null)
                 flush()
             }
             WebStorage.getInstance().deleteAllData()
@@ -332,6 +333,7 @@ fun BrowserScreen(
                 if (!holder.destroyed.get()) {
                     holder.webView.clearCache(true)
                     holder.webView.clearFormData()
+                    holder.webView.clearHistory()
                 }
             }
         }
@@ -401,7 +403,8 @@ fun BrowserScreen(
         settings: BrowserSettings
     ) {
         val wv = holder.webView
-        val signature = "${profile.id}_${profile.layers.hashCode()}_${profile.noise}_${settings.desktopMode}_${settings.javaScriptEnabled}_${settings.textZoomPercent}_${settings.blockThirdPartyCookies}_${settings.forceDarkWebPages}_${holder.isIncognito}"
+        val isDesktopEffective = DeepMaskingScriptBuilder.isEffectiveDesktop(profile, settings.desktopMode)
+        val signature = "${profile.id}_${profile.deviceCategory.id}_${profile.browserFamily.id}_${profile.userAgent.hashCode()}_${profile.locale.language}_${profile.webgl.renderer.hashCode()}_${profile.layers.hashCode()}_${profile.noise}_${settings.desktopMode}_${settings.javaScriptEnabled}_${settings.textZoomPercent}_${settings.blockThirdPartyCookies}_${settings.forceDarkWebPages}_${holder.isIncognito}"
         if (holder.lastAppliedProfileSignature == signature) return
         holder.lastAppliedProfileSignature = signature
 
@@ -420,11 +423,18 @@ fun BrowserScreen(
                 textZoom = settings.textZoomPercent
                 useWideViewPort = true
                 loadWithOverviewMode = true
-                userAgentString = if (profile.layers.navigatorAndLocale || settings.desktopMode) {
+                userAgentString = if (profile.layers.navigatorAndLocale || isDesktopEffective) {
                     DeepMaskingScriptBuilder.effectiveUserAgent(profile, settings.desktopMode)
                 } else {
                     WebSettings.getDefaultUserAgent(context)
                 }
+            }
+            // Enforce desktop viewport zoom scale so CSS @media queries switch to full PC layout
+            wv.setInitialScale(if (isDesktopEffective) 50 else 0)
+
+            // Disable X-Requested-With HTTP header so websites cannot see the Android package name
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(wv.settings, emptySet())
             }
             if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
                 WebSettingsCompat.setAlgorithmicDarkeningAllowed(wv.settings, settings.forceDarkWebPages)
@@ -624,6 +634,11 @@ fun BrowserScreen(
                 useWideViewPort = true
                 textZoom = currentSettings.textZoomPercent
             }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                runCatching {
+                    WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+                }
+            }
         }
 
         val holder = TabWebViewHolder(webView = wv, isIncognito = isIncognito)
@@ -725,7 +740,28 @@ fun BrowserScreen(
                 request: WebResourceRequest?
             ): Boolean {
                 val uri = request?.url ?: return true
-                return handleExternalUrl(view, uri)
+                if (handleExternalUrl(view, uri)) {
+                    return true
+                }
+                // Sync Accept-Language header with the active profile locale on main-frame link clicks
+                val profile = currentProfile
+                if (view != null &&
+                    profile != null &&
+                    profile.layers.navigatorAndLocale &&
+                    request.isForMainFrame &&
+                    !request.isRedirect &&
+                    request.method.equals("GET", ignoreCase = true)
+                ) {
+                    val expectedLang = profile.locale.buildAcceptLanguageHeader()
+                    val existingLang = request.requestHeaders?.entries
+                        ?.firstOrNull { it.key.equals("Accept-Language", ignoreCase = true) }
+                        ?.value
+                    if (!existingLang.equals(expectedLang, ignoreCase = true)) {
+                        view.loadUrl(uri.toString(), mapOf("Accept-Language" to expectedLang))
+                        return true
+                    }
+                }
+                return false
             }
 
             override fun shouldInterceptRequest(
@@ -957,7 +993,7 @@ fun BrowserScreen(
             holder.lastLoadedReloadNonce = activeTab.reloadNonce
             runCatching {
                 if (activeTab.isSelfTest) {
-                    val html = DeepMaskingScriptBuilder.buildSelfCheckHtml(profile)
+                    val html = DeepMaskingScriptBuilder.buildSelfCheckHtml(profile, state.settings.desktopMode)
                     holder.webView.loadDataWithBaseURL(
                         CloakUiState.SELF_TEST_URL,
                         html,
@@ -968,7 +1004,7 @@ fun BrowserScreen(
                 } else {
                     val headers = buildMap {
                         if (profile.layers.navigatorAndLocale) {
-                            put("Accept-Language", profile.locale.languages.joinToString(","))
+                            put("Accept-Language", profile.locale.buildAcceptLanguageHeader())
                         }
                     }
                     holder.webView.loadUrl(activeTab.url, headers)
@@ -1069,7 +1105,7 @@ fun BrowserScreen(
                         isStartPage = activeTab.isStartPage,
                         isIncognito = activeTab.isIncognito,
                         isBookmarked = state.isCurrentUrlBookmarked,
-                        isDesktopMode = state.settings.desktopMode,
+                        isDesktopMode = state.settings.desktopMode || activeProfile?.isDesktop == true,
                         tabCount = state.tabs.size,
                         searchEngineName = state.settings.searchEngine.displayName,
                         onAddressChange = { addressFieldValue = it },
@@ -1213,7 +1249,7 @@ fun BrowserScreen(
                                 isStartPage = activeTab.isStartPage,
                                 isIncognito = activeTab.isIncognito,
                                 isBookmarked = state.isCurrentUrlBookmarked,
-                                isDesktopMode = state.settings.desktopMode,
+                                isDesktopMode = state.settings.desktopMode || activeProfile?.isDesktop == true,
                                 tabCount = state.tabs.size,
                                 searchEngineName = state.settings.searchEngine.displayName,
                                 onAddressChange = { addressFieldValue = it },
