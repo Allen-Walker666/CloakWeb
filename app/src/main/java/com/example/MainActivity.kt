@@ -1,12 +1,17 @@
 package com.example
 
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
+import android.webkit.ValueCallback
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -78,6 +83,81 @@ const val ROUTE_PROFILES = "profiles"
 const val ROUTE_SETTINGS = "settings"
 
 class MainActivity : FragmentActivity() {
+
+    private var activeFileCallback: ValueCallback<Array<Uri>>? = null
+
+    private val pickImagesLauncher = registerForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(10)
+    ) { uris ->
+        val callback = activeFileCallback
+        activeFileCallback = null
+        runCatching {
+            callback?.onReceiveValue(if (uris.isNotEmpty()) uris.toTypedArray() else null)
+        }
+    }
+
+    private val pickAnyFileLauncher = registerForActivityResult(
+        ActivityResultContracts.GetMultipleContents()
+    ) { uris ->
+        val callback = activeFileCallback
+        activeFileCallback = null
+        runCatching {
+            callback?.onReceiveValue(if (uris.isNotEmpty()) uris.toTypedArray() else null)
+        }
+    }
+
+    fun openWebFileChooser(
+        callback: ValueCallback<Array<Uri>>?,
+        acceptTypes: Array<String>?
+    ) {
+        runCatching { activeFileCallback?.onReceiveValue(null) }
+        activeFileCallback = callback
+        if (callback == null) return
+
+        val cleanedTypes = acceptTypes
+            ?.flatMap { it.split(',') }
+            ?.map { it.trim().lowercase() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+
+        val useImagePicker = cleanedTypes.isEmpty() ||
+            (cleanedTypes.size == 1 && cleanedTypes.first() == "*/*") ||
+            cleanedTypes.any { it.contains("image") }
+
+        try {
+            if (useImagePicker) {
+                pickImagesLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            } else {
+                pickAnyFileLauncher.launch("*/*")
+            }
+        } catch (e: Exception) {
+            if (useImagePicker) {
+                try {
+                    pickAnyFileLauncher.launch("*/*")
+                    return
+                } catch (fallbackEx: Exception) {
+                    runCatching { activeFileCallback?.onReceiveValue(null) }
+                    activeFileCallback = null
+                    Toast.makeText(
+                        this,
+                        "Ошибка пикера: ${fallbackEx.javaClass.simpleName}: ${fallbackEx.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+            }
+            runCatching { activeFileCallback?.onReceiveValue(null) }
+            activeFileCallback = null
+            Toast.makeText(
+                this,
+                "Ошибка пикера: ${e.javaClass.simpleName}: ${e.message}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching { WebView.setWebContentsDebuggingEnabled(false) }
@@ -117,6 +197,12 @@ class MainActivity : FragmentActivity() {
                 }
             )
         }
+    }
+
+    override fun onDestroy() {
+        runCatching { activeFileCallback?.onReceiveValue(null) }
+        activeFileCallback = null
+        super.onDestroy()
     }
 }
 

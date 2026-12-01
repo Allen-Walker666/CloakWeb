@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -17,7 +18,6 @@ import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
-import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
@@ -29,11 +29,7 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -77,6 +73,7 @@ import androidx.webkit.ScriptHandler
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.example.MainActivity
 import com.example.R
 import com.example.data.AdBlockFilter
 import com.example.data.BookmarkItem
@@ -101,94 +98,10 @@ private class TabWebViewHolder(
     var lastAppliedProfileSignature: String = ""
 )
 
-private class PendingFileUploadRef {
-    private var callback: ValueCallback<Array<Uri>>? = null
-
-    @Synchronized
-    fun replace(newCallback: ValueCallback<Array<Uri>>?) {
-        val previous = callback
-        callback = newCallback
-        if (previous != null) {
-            runCatching { previous.onReceiveValue(null) }
-        }
-    }
-
-    @Synchronized
-    fun take(): ValueCallback<Array<Uri>>? {
-        val current = callback
-        callback = null
-        return current
-    }
-
-    @Synchronized
-    fun cancelPending() {
-        val current = callback
-        callback = null
-        if (current != null) {
-            runCatching { current.onReceiveValue(null) }
-        }
-    }
-}
-
-private val COMMON_EXTENSION_MIME_FALLBACK = mapOf(
-    "jpg" to "image/jpeg",
-    "jpeg" to "image/jpeg",
-    "png" to "image/png",
-    "webp" to "image/webp",
-    "gif" to "image/gif",
-    "bmp" to "image/bmp",
-    "heic" to "image/heic",
-    "heif" to "image/heif",
-    "svg" to "image/svg+xml",
-    "mp4" to "video/mp4",
-    "webm" to "video/webm",
-    "mov" to "video/quicktime",
-    "mp3" to "audio/mpeg",
-    "wav" to "audio/wav",
-    "ogg" to "audio/ogg",
-    "pdf" to "application/pdf",
-    "txt" to "text/plain",
-    "csv" to "text/csv",
-    "json" to "application/json",
-    "zip" to "application/zip"
-)
-
-private fun normalizeMimeToken(rawToken: String): String? {
-    val token = rawToken.trim().lowercase()
-    if (token.isEmpty()) return null
-    if (token.startsWith(".")) {
-        val ext = token.removePrefix(".")
-        if (ext.isEmpty()) return null
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-            ?: COMMON_EXTENSION_MIME_FALLBACK[ext]
-    }
-    val slashIdx = token.indexOf('/')
-    if (slashIdx > 0 && slashIdx < token.lastIndex && token.indexOf('/', slashIdx + 1) == -1 && !token.contains(' ')) {
-        return token
-    }
-    return null
-}
-
-private fun shouldUseImagePhotoPicker(
-    fileChooserParams: WebChromeClient.FileChooserParams?
-): Boolean {
-    val rawTokens = fileChooserParams?.acceptTypes
-        ?.flatMap { entry -> entry.split(',') }
-        ?.map { it.trim().lowercase() }
-        ?.filter { it.isNotEmpty() }
-        .orEmpty()
-
-    if (rawTokens.isEmpty()) return true
-
-    val normalized = rawTokens.mapNotNull { normalizeMimeToken(it) }.distinct()
-    if (normalized.isEmpty()) {
-        return rawTokens.any { it.contains("image") }
-    }
-    if (normalized.size == 1 && normalized.first() == "*/*") return true
-
-    val hasImage = normalized.any { it.startsWith("image/") }
-    val hasDocumentOrNonImage = normalized.any { !it.startsWith("image/") && it != "*/*" }
-    return hasImage && !hasDocumentOrNonImage
+private tailrec fun Context.findMainActivity(): MainActivity? = when (this) {
+    is MainActivity -> this
+    is ContextWrapper -> baseContext.findMainActivity()
+    else -> null
 }
 
 private val DANGEROUS_WEB_SCHEMES = setOf(
@@ -383,42 +296,6 @@ fun BrowserScreen(
     val docStartSupported = remember {
         WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
     }
-
-    // File chooser callback ref + top-level ActivityResult launchers with memoized contracts
-    // so recompositions never unregister/re-register the launchers mid-session.
-    val pendingFileUpload = remember { PendingFileUploadRef() }
-
-    val pickSingleImageContract = remember { ActivityResultContracts.PickVisualMedia() }
-    val pickSingleImageLauncher = rememberLauncherForActivityResult(
-        contract = pickSingleImageContract
-    ) { uri: Uri? ->
-        val callback = pendingFileUpload.take() ?: return@rememberLauncherForActivityResult
-        runCatching { callback.onReceiveValue(if (uri != null) arrayOf(uri) else null) }
-    }
-
-    val pickMultipleImagesContract = remember {
-        ActivityResultContracts.PickMultipleVisualMedia(10)
-    }
-    val pickMultipleImagesLauncher = rememberLauncherForActivityResult(
-        contract = pickMultipleImagesContract
-    ) { uris: List<Uri> ->
-        val callback = pendingFileUpload.take() ?: return@rememberLauncherForActivityResult
-        runCatching {
-            callback.onReceiveValue(if (uris.isNotEmpty()) uris.toTypedArray() else null)
-        }
-    }
-
-    val getContentContract = remember { ActivityResultContracts.GetContent() }
-    val getContentLauncher = rememberLauncherForActivityResult(
-        contract = getContentContract
-    ) { uri: Uri? ->
-        val callback = pendingFileUpload.take() ?: return@rememberLauncherForActivityResult
-        runCatching { callback.onReceiveValue(if (uri != null) arrayOf(uri) else null) }
-    }
-
-    val currentPickSingleImageLauncher by rememberUpdatedState(pickSingleImageLauncher)
-    val currentPickMultipleImagesLauncher by rememberUpdatedState(pickMultipleImagesLauncher)
-    val currentGetContentLauncher by rememberUpdatedState(getContentLauncher)
 
     // Pool of live WebViews keyed by tabId
     val webViewPool = remember { mutableStateMapOf<String, TabWebViewHolder>() }
@@ -941,52 +818,13 @@ fun BrowserScreen(
                 fileChooserParams: FileChooserParams?
             ): Boolean {
                 if (filePathCallback == null) return false
-
-                // Cancel and clear any previously pending callback before storing the new one
-                pendingFileUpload.replace(filePathCallback)
-
-                val allowMultiple =
-                    fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
-                val useImagePicker = shouldUseImagePhotoPicker(fileChooserParams)
-
-                try {
-                    currentExternalLaunchCallback()
-                    if (useImagePicker) {
-                        val request = PickVisualMediaRequest(
-                            ActivityResultContracts.PickVisualMedia.ImageOnly
-                        )
-                        if (allowMultiple) {
-                            currentPickMultipleImagesLauncher.launch(request)
-                        } else {
-                            currentPickSingleImageLauncher.launch(request)
-                        }
-                    } else {
-                        currentGetContentLauncher.launch("*/*")
-                    }
-                } catch (e: Exception) {
-                    if (useImagePicker) {
-                        try {
-                            currentExternalLaunchCallback()
-                            currentGetContentLauncher.launch("*/*")
-                            return true
-                        } catch (fallbackEx: Exception) {
-                            pendingFileUpload.cancelPending()
-                            Toast.makeText(
-                                context,
-                                "Ошибка пикера: ${fallbackEx.javaClass.simpleName}: ${fallbackEx.message}",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            return true
-                        }
-                    }
-                    pendingFileUpload.cancelPending()
-                    Toast.makeText(
-                        context,
-                        "Ошибка пикера: ${e.javaClass.simpleName}: ${e.message}",
-                        Toast.LENGTH_LONG
-                    ).show()
+                val activity = (context as? MainActivity) ?: context.findMainActivity()
+                if (activity == null) {
+                    runCatching { filePathCallback.onReceiveValue(null) }
                     return true
                 }
+                currentExternalLaunchCallback()
+                activity.openWebFileChooser(filePathCallback, fileChooserParams?.acceptTypes)
                 return true
             }
 
@@ -1081,7 +919,6 @@ fun BrowserScreen(
     // Destroy all pooled WebViews and clean up callbacks on dispose
     DisposableEffect(Unit) {
         onDispose {
-            pendingFileUpload.cancelPending()
             if (customView != null) {
                 exitFullscreenVideo()
             }
