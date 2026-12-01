@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -33,6 +32,7 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -169,58 +169,26 @@ private fun normalizeMimeToken(rawToken: String): String? {
     return null
 }
 
-private fun buildFileChooserIntent(
-    fileChooserParams: WebChromeClient.FileChooserParams?,
-    allowMultiple: Boolean
-): Intent {
-    val validMimeTypes = fileChooserParams?.acceptTypes
+private fun shouldUseImagePhotoPicker(
+    fileChooserParams: WebChromeClient.FileChooserParams?
+): Boolean {
+    val rawTokens = fileChooserParams?.acceptTypes
         ?.flatMap { entry -> entry.split(',') }
-        ?.mapNotNull { normalizeMimeToken(it) }
-        ?.distinct()
+        ?.map { it.trim().lowercase() }
+        ?.filter { it.isNotEmpty() }
         .orEmpty()
 
-    val extraMimeTypes: Array<String>? = when {
-        validMimeTypes.isEmpty() || validMimeTypes.any { it == "*/*" } -> null
-        validMimeTypes.all { it.startsWith("image/") } -> arrayOf("image/*")
-        validMimeTypes.any { it.startsWith("image/") } -> {
-            (listOf("image/*") + validMimeTypes.filterNot { it.startsWith("image/") })
-                .distinct()
-                .toTypedArray()
-        }
-        else -> validMimeTypes.toTypedArray()
-    }
+    if (rawTokens.isEmpty()) return true
 
-    return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-        addCategory(Intent.CATEGORY_OPENABLE)
-        type = "*/*"
-        if (extraMimeTypes != null && extraMimeTypes.isNotEmpty()) {
-            putExtra(Intent.EXTRA_MIME_TYPES, extraMimeTypes)
-        }
-        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    val normalized = rawTokens.mapNotNull { normalizeMimeToken(it) }.distinct()
+    if (normalized.isEmpty()) {
+        return rawTokens.any { it.contains("image") }
     }
-}
+    if (normalized.size == 1 && normalized.first() == "*/*") return true
 
-private fun extractFileChooserUris(resultCode: Int, data: Intent?): Array<Uri>? {
-    if (resultCode != Activity.RESULT_OK || data == null) return null
-    val uris = mutableListOf<Uri>()
-    val clipData = data.clipData
-    if (clipData != null && clipData.itemCount > 0) {
-        for (i in 0 until clipData.itemCount) {
-            clipData.getItemAt(i)?.uri?.let { uris.add(it) }
-        }
-    }
-    if (uris.isEmpty()) {
-        data.data?.let { uris.add(it) }
-    }
-    if (uris.isEmpty()) {
-        runCatching {
-            WebChromeClient.FileChooserParams.parseResult(resultCode, data)
-        }.getOrNull()?.let { parsed ->
-            uris.addAll(parsed)
-        }
-    }
-    return if (uris.isNotEmpty()) uris.toTypedArray() else null
+    val hasImage = normalized.any { it.startsWith("image/") }
+    val hasDocumentOrNonImage = normalized.any { !it.startsWith("image/") && it != "*/*" }
+    return hasImage && !hasDocumentOrNonImage
 }
 
 private val DANGEROUS_WEB_SCHEMES = setOf(
@@ -372,8 +340,6 @@ fun BrowserScreen(
     val downloadFailedMsg = stringResource(R.string.browser_download_failed)
     val externalNoAppMsg = stringResource(R.string.browser_external_no_app)
     val shareChooserTitle = stringResource(R.string.browser_share_chooser)
-    val fileChooserTitle = stringResource(R.string.browser_file_chooser_title)
-    val fileChooserErrorMsg = stringResource(R.string.browser_file_chooser_error)
     val linkCopiedMsg = stringResource(R.string.browser_link_copied)
     val readerEnabledMsg = stringResource(R.string.browser_reader_mode_enabled)
     val incognitoWipedMsg = stringResource(R.string.browser_incognito_wiped)
@@ -418,17 +384,41 @@ fun BrowserScreen(
         WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
     }
 
-    // File chooser callback ref + ActivityResult launcher (zero storage permissions needed)
+    // File chooser callback ref + top-level ActivityResult launchers with memoized contracts
+    // so recompositions never unregister/re-register the launchers mid-session.
     val pendingFileUpload = remember { PendingFileUploadRef() }
 
-    val fileChooserLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
+    val pickSingleImageContract = remember { ActivityResultContracts.PickVisualMedia() }
+    val pickSingleImageLauncher = rememberLauncherForActivityResult(
+        contract = pickSingleImageContract
+    ) { uri: Uri? ->
         val callback = pendingFileUpload.take() ?: return@rememberLauncherForActivityResult
-        val uris = extractFileChooserUris(result.resultCode, result.data)
-        runCatching { callback.onReceiveValue(uris) }
+        runCatching { callback.onReceiveValue(if (uri != null) arrayOf(uri) else null) }
     }
-    val currentFileChooserLauncher by rememberUpdatedState(fileChooserLauncher)
+
+    val pickMultipleImagesContract = remember {
+        ActivityResultContracts.PickMultipleVisualMedia(10)
+    }
+    val pickMultipleImagesLauncher = rememberLauncherForActivityResult(
+        contract = pickMultipleImagesContract
+    ) { uris: List<Uri> ->
+        val callback = pendingFileUpload.take() ?: return@rememberLauncherForActivityResult
+        runCatching {
+            callback.onReceiveValue(if (uris.isNotEmpty()) uris.toTypedArray() else null)
+        }
+    }
+
+    val getContentContract = remember { ActivityResultContracts.GetContent() }
+    val getContentLauncher = rememberLauncherForActivityResult(
+        contract = getContentContract
+    ) { uri: Uri? ->
+        val callback = pendingFileUpload.take() ?: return@rememberLauncherForActivityResult
+        runCatching { callback.onReceiveValue(if (uri != null) arrayOf(uri) else null) }
+    }
+
+    val currentPickSingleImageLauncher by rememberUpdatedState(pickSingleImageLauncher)
+    val currentPickMultipleImagesLauncher by rememberUpdatedState(pickMultipleImagesLauncher)
+    val currentGetContentLauncher by rememberUpdatedState(getContentLauncher)
 
     // Pool of live WebViews keyed by tabId
     val webViewPool = remember { mutableStateMapOf<String, TabWebViewHolder>() }
@@ -957,28 +947,45 @@ fun BrowserScreen(
 
                 val allowMultiple =
                     fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
-                val openDocumentIntent = buildFileChooserIntent(fileChooserParams, allowMultiple)
+                val useImagePicker = shouldUseImagePhotoPicker(fileChooserParams)
 
                 try {
                     currentExternalLaunchCallback()
-                    currentFileChooserLauncher.launch(openDocumentIntent)
-                } catch (_: Exception) {
-                    val fallbackGetContentIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "*/*"
-                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    try {
-                        currentExternalLaunchCallback()
-                        currentFileChooserLauncher.launch(
-                            Intent.createChooser(fallbackGetContentIntent, fileChooserTitle)
+                    if (useImagePicker) {
+                        val request = PickVisualMediaRequest(
+                            ActivityResultContracts.PickVisualMedia.ImageOnly
                         )
-                    } catch (_: Exception) {
-                        pendingFileUpload.cancelPending()
-                        Toast.makeText(context, fileChooserErrorMsg, Toast.LENGTH_SHORT).show()
-                        return true
+                        if (allowMultiple) {
+                            currentPickMultipleImagesLauncher.launch(request)
+                        } else {
+                            currentPickSingleImageLauncher.launch(request)
+                        }
+                    } else {
+                        currentGetContentLauncher.launch("*/*")
                     }
+                } catch (e: Exception) {
+                    if (useImagePicker) {
+                        try {
+                            currentExternalLaunchCallback()
+                            currentGetContentLauncher.launch("*/*")
+                            return true
+                        } catch (fallbackEx: Exception) {
+                            pendingFileUpload.cancelPending()
+                            Toast.makeText(
+                                context,
+                                "Ошибка пикера: ${fallbackEx.javaClass.simpleName}: ${fallbackEx.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            return true
+                        }
+                    }
+                    pendingFileUpload.cancelPending()
+                    Toast.makeText(
+                        context,
+                        "Ошибка пикера: ${e.javaClass.simpleName}: ${e.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return true
                 }
                 return true
             }
