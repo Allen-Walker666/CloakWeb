@@ -580,6 +580,52 @@ private fun RegionGeneratorSection(
                 }
             }
 
+            // Region / Country filter chips
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+            ) {
+                item(key = "country_random") {
+                    FilterChip(
+                        selected = selectedCountryCode == null,
+                        onClick = { onSelectCountry(null) },
+                        label = { Text(stringResource(R.string.profiles_random_region)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Shuffle,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.testTag("country_chip_random")
+                    )
+                }
+
+                items(
+                    items = AndroidProfileGenerator.countries,
+                    key = { it.code }
+                ) { country ->
+                    FilterChip(
+                        selected = selectedCountryCode == country.code,
+                        onClick = { onSelectCountry(country.code) },
+                        label = { Text("${country.flag} ${country.code}") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.testTag("country_chip_${country.code.lowercase()}")
+                    )
+                }
+            }
+
             // Device category filter: All / Mobile / Desktop
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
@@ -590,7 +636,10 @@ private fun RegionGeneratorSection(
                 )
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
                 ) {
                     item(key = "device_all") {
                         FilterChip(
@@ -665,7 +714,10 @@ private fun RegionGeneratorSection(
                 )
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
                 ) {
                     val browserItems = listOf(
                         Triple(BrowserFilter.ANY, R.string.profiles_browser_any, "browser_chip_any"),
@@ -692,45 +744,26 @@ private fun RegionGeneratorSection(
                 }
             }
 
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                item(key = "country_random") {
-                    FilterChip(
-                        selected = selectedCountryCode == null,
-                        onClick = { onSelectCountry(null) },
-                        label = { Text(stringResource(R.string.profiles_random_region)) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Shuffle,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.primary,
-                            selectedLeadingIconColor = MaterialTheme.colorScheme.primary
-                        ),
-                        modifier = Modifier.testTag("country_chip_random")
-                    )
+            val createButtonSummary = buildString {
+                append(stringResource(R.string.profiles_create_profile_action))
+                val parts = buildList {
+                    when (selectedDeviceCategory) {
+                        DeviceCategoryFilter.DESKTOP -> add(stringResource(R.string.profiles_device_type_desktop))
+                        DeviceCategoryFilter.MOBILE -> add(stringResource(R.string.profiles_device_type_mobile))
+                        DeviceCategoryFilter.ALL -> Unit
+                    }
+                    when (selectedBrowser) {
+                        BrowserFilter.CHROME -> add("Chrome")
+                        BrowserFilter.SAFARI -> add("Safari")
+                        BrowserFilter.FIREFOX -> add("Firefox")
+                        BrowserFilter.EDGE -> add("Edge")
+                        BrowserFilter.ANY -> Unit
+                    }
                 }
-
-                items(
-                    items = AndroidProfileGenerator.countries,
-                    key = { it.code }
-                ) { country ->
-                    FilterChip(
-                        selected = selectedCountryCode == country.code,
-                        onClick = { onSelectCountry(country.code) },
-                        label = { Text("${country.flag} ${country.code}") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.primary
-                        ),
-                        modifier = Modifier.testTag("country_chip_${country.code.lowercase()}")
-                    )
+                if (parts.isNotEmpty()) {
+                    append(" (")
+                    append(parts.joinToString(" • "))
+                    append(")")
                 }
             }
 
@@ -739,13 +772,12 @@ private fun RegionGeneratorSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp)
-                    .height(48.dp)
+                    .height(50.dp)
                     .testTag("generate_profile_button"),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.primary
-                ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
@@ -754,8 +786,10 @@ private fun RegionGeneratorSection(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = stringResource(R.string.profiles_generate_action),
-                    fontWeight = FontWeight.SemiBold
+                    text = createButtonSummary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

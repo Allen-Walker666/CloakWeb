@@ -1,13 +1,21 @@
 package com.example.data
 
 import android.content.Context
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.StorageController
+import org.mozilla.geckoview.WebExtension
 import java.io.File
+import java.util.Collections
+import java.util.UUID
+import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Process-wide singleton manager for Mozilla GeckoView.
@@ -18,11 +26,25 @@ import java.io.File
 object GeckoEngineManager {
 
     private const val CONFIG_FILE_NAME = "cloakweb-geckoview-config.yaml"
+    private const val EXTRACTOR_EXTENSION_URI = "resource://android/assets/cloak_extractor/"
+    private const val EXTRACTOR_EXTENSION_ID = "cloakweb-extractor@cloakweb.local"
+    private const val EXTRACTOR_NATIVE_APP = "cloakweb_extractor"
 
     @Volatile
     private var runtime: GeckoRuntime? = null
 
+    @Volatile
+    private var extractorExtension: WebExtension? = null
+
     private var lastConfigSignature: String = ""
+
+    private val attachedSessions = Collections.synchronizedSet(
+        Collections.newSetFromMap(WeakHashMap<GeckoSession, Boolean>())
+    )
+    private val sessionPorts = Collections.synchronizedMap(
+        WeakHashMap<GeckoSession, WebExtension.Port>()
+    )
+    private val pendingExtractions = ConcurrentHashMap<String, CompletableDeferred<String>>()
 
     @Synchronized
     fun getOrCreateRuntime(
@@ -73,7 +95,102 @@ object GeckoEngineManager {
         val created = GeckoRuntime.create(appContext, runtimeSettingsBuilder.build())
         runtime = created
         lastConfigSignature = buildRuntimeSignature(settings, activeProfile)
+        installBuiltInTextExtractor(created)
         return created
+    }
+
+    private fun installBuiltInTextExtractor(rt: GeckoRuntime) {
+        runCatching {
+            rt.webExtensionController
+                .ensureBuiltIn(EXTRACTOR_EXTENSION_URI, EXTRACTOR_EXTENSION_ID)
+                .accept(
+                    { ext ->
+                        if (ext != null) {
+                            extractorExtension = ext
+                            val snapshot = synchronized(attachedSessions) { attachedSessions.toList() }
+                            snapshot.forEach { session ->
+                                bindMessageDelegateToSession(session, ext)
+                            }
+                        }
+                    },
+                    { _ -> /* Fallback HTTP fetcher remains available */ }
+                )
+        }
+    }
+
+    fun attachTextExtractor(session: GeckoSession) {
+        attachedSessions.add(session)
+        extractorExtension?.let { ext ->
+            bindMessageDelegateToSession(session, ext)
+        }
+    }
+
+    fun detachTextExtractor(session: GeckoSession) {
+        attachedSessions.remove(session)
+        sessionPorts.remove(session)
+    }
+
+    private fun bindMessageDelegateToSession(session: GeckoSession, ext: WebExtension) {
+        runCatching {
+            if (!session.isOpen) return
+            session.webExtensionController.setMessageDelegate(
+                ext,
+                object : WebExtension.MessageDelegate {
+                    override fun onConnect(port: WebExtension.Port) {
+                        sessionPorts[session] = port
+                        port.setDelegate(object : WebExtension.PortDelegate {
+                            override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                                val json = message as? JSONObject ?: return
+                                if (json.optString("type") == "extracted_text") {
+                                    val reqId = json.optString("requestId", "")
+                                    val title = json.optString("title", "").trim()
+                                    val text = json.optString("text", "").trim()
+                                    val combined = buildString {
+                                        if (title.isNotBlank()) {
+                                            appendLine(title)
+                                            appendLine()
+                                        }
+                                        append(text)
+                                    }.trim()
+                                    pendingExtractions.remove(reqId)?.complete(combined)
+                                }
+                            }
+
+                            override fun onDisconnect(port: WebExtension.Port) {
+                                if (sessionPorts[session] === port) {
+                                    sessionPorts.remove(session)
+                                }
+                            }
+                        })
+                    }
+                },
+                EXTRACTOR_NATIVE_APP
+            )
+        }
+    }
+
+    /**
+     * Requests live `document.body.innerText` from the currently rendered page inside [session]
+     * without mutating the DOM. Returns null if the WebExtension port is unavailable or times out.
+     */
+    suspend fun extractLivePageText(session: GeckoSession, timeoutMs: Long = 2_500L): String? {
+        val port = sessionPorts[session] ?: return null
+        val reqId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<String>()
+        pendingExtractions[reqId] = deferred
+        return try {
+            val payload = JSONObject().apply {
+                put("type", "extract_text")
+                put("requestId", reqId)
+            }
+            runCatching { port.postMessage(payload) }.onFailure {
+                pendingExtractions.remove(reqId)
+                return null
+            }
+            withTimeoutOrNull(timeoutMs) { deferred.await() }?.takeIf { it.isNotBlank() }
+        } finally {
+            pendingExtractions.remove(reqId)
+        }
     }
 
     fun getRuntimeOrNull(): GeckoRuntime? = runtime

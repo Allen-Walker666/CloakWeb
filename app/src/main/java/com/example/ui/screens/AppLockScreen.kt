@@ -63,11 +63,11 @@ fun Context.findFragmentActivity(): FragmentActivity? {
     return null
 }
 
-fun isBiometricAvailable(context: Context): Boolean {
+fun isBiometricAvailable(context: Context): Boolean = runCatching {
     val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
         BiometricManager.Authenticators.BIOMETRIC_WEAK
-    return BiometricManager.from(context).canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
-}
+    BiometricManager.from(context).canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
+}.getOrDefault(false)
 
 @Composable
 fun AppLockScreen(

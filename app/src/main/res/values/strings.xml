@@ -411,4 +411,17 @@
     <string name="ai_input_search_placeholder">Спросите ИИ или найдите в сети…</string>
     <string name="ai_input_cloak_placeholder">Спросите про настройки CloakWeb…</string>
     <string name="ai_input_youtube_placeholder">Задайте вопрос по этому видео…</string>
+
+    <!-- Profiles create button, Translation Overlay & Crash Report Dialog -->
+    <string name="profiles_create_profile_action">Создать профиль</string>
+    <string name="translate_overlay_title">Перевод страницы (RU)</string>
+    <string name="translate_overlay_loading">Извлекаем текст страницы и переводим…</string>
+    <string name="translate_overlay_footer_hint">Исходная страница остаётся открытой на фоне</string>
+    <string name="dialog_close">Закрыть</string>
+    <string name="browser_close_cd">Закрыть</string>
+    <string name="crash_dialog_title">Отчёт о прошлом сбое</string>
+    <string name="crash_dialog_subtitle">При предыдущем запуске произошла непредвиденная ошибка. Вы можете скопировать стек вызовов для диагностики:</string>
+    <string name="crash_dialog_copy">Копировать</string>
+    <string name="crash_dialog_copied">Лог сбоя скопирован</string>
+    <string name="crash_dialog_close">Закрыть</string>
 </resources>

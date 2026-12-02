@@ -3,7 +3,9 @@ package com.example.data
 import android.net.Uri
 import android.util.Xml
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.io.StringReader
@@ -45,6 +47,9 @@ object StartWidgetsService {
     private const val IP_GEO_URL = "https://ipwho.is/"
     private const val OPEN_METEO_GEO_BASE = "https://geocoding-api.open-meteo.com/v1/search"
     private const val OPEN_METEO_FORECAST_BASE = "https://api.open-meteo.com/v1/forecast"
+    private const val WIDGET_TOTAL_TIMEOUT_MS = 5_000L
+    private const val HTTP_CONNECT_TIMEOUT_MS = 4_000
+    private const val HTTP_READ_TIMEOUT_MS = 4_000
 
     private data class ResolvedCoords(
         val latitude: Double,
@@ -54,46 +59,58 @@ object StartWidgetsService {
     )
 
     suspend fun fetchWeather(cityOverride: String): Result<WeatherSnapshot> = withContext(Dispatchers.IO) {
-        runCatching {
-            val coords = if (cityOverride.trim().isNotEmpty()) {
-                geocodeCity(cityOverride.trim()) ?: resolveCoordsByIp()
-            } else {
-                resolveCoordsByIp()
-            } ?: error("Не удалось определить локацию для погоды")
+        try {
+            withTimeout(WIDGET_TOTAL_TIMEOUT_MS) {
+                runCatching {
+                    val coords = if (cityOverride.trim().isNotEmpty()) {
+                        geocodeCity(cityOverride.trim()) ?: resolveCoordsByIp()
+                    } else {
+                        resolveCoordsByIp()
+                    } ?: error("Не удалось определить локацию для погоды")
 
-            val url = "$OPEN_METEO_FORECAST_BASE?latitude=${coords.latitude}&longitude=${coords.longitude}" +
-                "&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&timezone=auto"
-            val body = httpGetString(url) ?: error("Open-Meteo недоступен")
-            val root = JSONObject(body)
-            val current = root.optJSONObject("current") ?: error("Нет данных о погоде")
-            val temp = current.optDouble("temperature_2m", 0.0).roundToInt()
-            val feels = current.optDouble("apparent_temperature", temp.toDouble()).roundToInt()
-            val wind = current.optDouble("wind_speed_10m", 0.0).roundToInt()
-            val code = current.optInt("weather_code", 0)
-            val (label, kind) = describeWmoCode(code)
+                    val url = "$OPEN_METEO_FORECAST_BASE?latitude=${coords.latitude}&longitude=${coords.longitude}" +
+                        "&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&timezone=auto"
+                    val body = httpGetString(url) ?: error("Open-Meteo недоступен")
+                    val root = JSONObject(body)
+                    val current = root.optJSONObject("current") ?: error("Нет данных о погоде")
+                    val temp = current.optDouble("temperature_2m", 0.0).roundToInt()
+                    val feels = current.optDouble("apparent_temperature", temp.toDouble()).roundToInt()
+                    val wind = current.optDouble("wind_speed_10m", 0.0).roundToInt()
+                    val code = current.optInt("weather_code", 0)
+                    val (label, kind) = describeWmoCode(code)
 
-            WeatherSnapshot(
-                city = coords.city,
-                temperatureC = temp,
-                apparentTemperatureC = feels,
-                windSpeedKmh = wind,
-                weatherCode = code,
-                conditionLabel = label,
-                kind = kind,
-                detectedIp = coords.ip
-            )
+                    WeatherSnapshot(
+                        city = coords.city,
+                        temperatureC = temp,
+                        apparentTemperatureC = feels,
+                        windSpeedKmh = wind,
+                        weatherCode = code,
+                        conditionLabel = label,
+                        kind = kind,
+                        detectedIp = coords.ip
+                    )
+                }
+            }
+        } catch (_: TimeoutCancellationException) {
+            Result.failure(IllegalStateException("Превышено время ожидания (5 сек)"))
         }
     }
 
     suspend fun fetchRssNews(rawRssUrl: String, maxItems: Int = 8): Result<List<RssNewsItem>> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val safeUrl = normalizeRssUrl(rawRssUrl)
-                    ?: StartWidgetsConfig.DEFAULT_NEWS_RSS_URL
-                val xmlBody = httpGetString(safeUrl) ?: error("Не удалось загрузить RSS-ленту")
-                val parsed = parseRssOrAtom(xmlBody, maxItems)
-                if (parsed.isEmpty()) error("RSS-лента не содержит новостей")
-                parsed
+            try {
+                withTimeout(WIDGET_TOTAL_TIMEOUT_MS) {
+                    runCatching {
+                        val safeUrl = normalizeRssUrl(rawRssUrl)
+                            ?: StartWidgetsConfig.DEFAULT_NEWS_RSS_URL
+                        val xmlBody = httpGetString(safeUrl) ?: error("Не удалось загрузить RSS-ленту")
+                        val parsed = parseRssOrAtom(xmlBody, maxItems)
+                        if (parsed.isEmpty()) error("RSS-лента не содержит новостей")
+                        parsed
+                    }
+                }
+            } catch (_: TimeoutCancellationException) {
+                Result.failure(IllegalStateException("Превышено время ожидания (5 сек)"))
             }
         }
 
@@ -140,8 +157,8 @@ object StartWidgetsService {
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 8_000
-                readTimeout = 10_000
+                connectTimeout = HTTP_CONNECT_TIMEOUT_MS
+                readTimeout = HTTP_READ_TIMEOUT_MS
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile) CloakWeb/1.0")
                 setRequestProperty("Accept", "application/rss+xml, application/xml, application/json, text/xml, */*")

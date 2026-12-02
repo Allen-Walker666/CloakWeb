@@ -1,5 +1,8 @@
 package com.example
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -10,14 +13,23 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Settings
@@ -25,6 +37,8 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -36,7 +50,9 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -66,6 +83,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.data.CrashReporter
 import com.example.ui.screens.AppLockScreen
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.HistorySheet
@@ -75,6 +93,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TabSwitcherSheet
 import com.example.ui.screens.WallpaperGalleryScreen
 import com.example.ui.theme.CloakWebTheme
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.isCloakDarkTheme
 import com.example.viewmodel.CloakUiState
 import com.example.viewmodel.CloakViewModel
@@ -217,6 +236,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashReporter.install(applicationContext)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
@@ -272,12 +292,21 @@ private data class NavItemSpec(
 )
 
 private fun NavHostController.navigateTopLevel(route: String) {
-    navigate(route) {
-        popUpTo(graph.findStartDestination().id) {
-            saveState = true
+    runCatching {
+        val current = currentDestination?.route
+        if (current == route) return
+        if (current == ROUTE_WALLPAPER_GALLERY && route == ROUTE_SETTINGS) {
+            popBackStack()
+            return
         }
-        launchSingleTop = true
-        restoreState = true
+        val startId = graph.findStartDestination().id
+        navigate(route) {
+            popUpTo(startId) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
     }
 }
 
@@ -327,6 +356,10 @@ private fun CloakWebRoot(
         }
     }
 
+    val context = LocalContext.current
+    var pendingCrashReport by remember { mutableStateOf(CrashReporter.peekLastCrashReport(context)) }
+    val crashCopiedText = stringResource(R.string.crash_dialog_copied)
+
     CloakWebTheme(
         themeMode = state.settings.themeMode,
         accentColor = state.settings.accentColor,
@@ -346,6 +379,83 @@ private fun CloakWebRoot(
                     onVerifyPin = viewModel::verifyPinAndUnlock,
                     onBiometricSuccess = viewModel::unlockWithBiometric,
                     modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            val crashReport = pendingCrashReport
+            if (crashReport != null) {
+                AlertDialog(
+                    onDismissRequest = {
+                        CrashReporter.clearLastCrashReport(context)
+                        pendingCrashReport = null
+                    },
+                    title = {
+                        Text(
+                            text = stringResource(R.string.crash_dialog_title),
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = stringResource(R.string.crash_dialog_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 120.dp, max = 340.dp)
+                            ) {
+                                SelectionContainer {
+                                    Box(
+                                        modifier = Modifier
+                                            .verticalScroll(rememberScrollState())
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(10.dp)
+                                    ) {
+                                        Text(
+                                            text = crashReport,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 11.sp,
+                                                lineHeight = 15.sp
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                clipboard?.setPrimaryClip(
+                                    ClipData.newPlainText("CloakWeb Crash Log", crashReport)
+                                )
+                                Toast.makeText(context, crashCopiedText, Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.testTag("crash_dialog_copy_button")
+                        ) {
+                            Text(stringResource(R.string.crash_dialog_copy))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = {
+                                CrashReporter.clearLastCrashReport(context)
+                                pendingCrashReport = null
+                            },
+                            modifier = Modifier.testTag("crash_dialog_close_button")
+                        ) {
+                            Text(stringResource(R.string.crash_dialog_close))
+                        }
+                    }
                 )
             }
         }

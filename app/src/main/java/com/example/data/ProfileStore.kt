@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -72,64 +73,66 @@ class ProfileStore(private val context: Context) {
     private val openAiModelKey = stringPreferencesKey("settings_openai_model")
 
     suspend fun loadState(): PersistedCloakState {
-        val prefs = context.cloakDataStore.data.first()
-        val parsedToolbar = prefs[toolbarButtonsKey]?.let { raw ->
+        val prefs = runCatching { context.cloakDataStore.data.first() }
+            .getOrElse { emptyPreferences() }
+
+        val parsedToolbar = prefs.getSafeStringOrNull(toolbarButtonsKey)?.let { raw ->
             runCatching { ToolbarButtonConfig.fromJson(JSONObject(raw)) }.getOrNull()
         } ?: ToolbarButtonConfig()
 
-        val parsedWidgets = prefs[startWidgetsKey]?.let { raw ->
+        val parsedWidgets = prefs.getSafeStringOrNull(startWidgetsKey)?.let { raw ->
             runCatching { StartWidgetsConfig.fromJson(JSONObject(raw)) }.getOrNull()
         } ?: StartWidgetsConfig().withToggle(
             StartWidgetType.CLOCK,
-            prefs[showStartClockKey] ?: true
+            prefs.getSafeBoolean(showStartClockKey, true)
         )
 
         val settings = BrowserSettings(
-            themeMode = AppThemeMode.fromId(prefs[themeModeKey]),
-            accentColor = AppAccentColor.fromId(prefs[accentColorKey]),
-            uiScale = UiScaleMode.fromId(prefs[uiScaleKey]),
-            startPageWallpaper = StartPageWallpaper.fromId(prefs[startWallpaperKey]),
-            customWallpaperPath = prefs[customWallpaperPathKey] ?: "",
-            wallpaperImageUrl = prefs[wallpaperImageUrlKey] ?: "",
-            bingAutoUpdateDaily = prefs[bingAutoUpdateDailyKey] ?: true,
-            bingLastUpdatedDay = prefs[bingLastUpdatedDayKey] ?: "",
-            wallpaperDimAlpha = (prefs[wallpaperDimAlphaKey] ?: 0.40f).coerceIn(0f, 0.80f),
-            cardGlassAlpha = (prefs[cardGlassAlphaKey] ?: 0.60f).coerceIn(0.18f, 0.92f),
-            cardGlassBlur = (prefs[cardGlassBlurKey] ?: 0.35f).coerceIn(0f, 1f),
+            themeMode = AppThemeMode.fromId(prefs.getSafeStringOrNull(themeModeKey)),
+            accentColor = AppAccentColor.fromId(prefs.getSafeStringOrNull(accentColorKey)),
+            uiScale = UiScaleMode.fromId(prefs.getSafeStringOrNull(uiScaleKey)),
+            startPageWallpaper = StartPageWallpaper.fromId(prefs.getSafeStringOrNull(startWallpaperKey)),
+            customWallpaperPath = prefs.getSafeString(customWallpaperPathKey, ""),
+            wallpaperImageUrl = prefs.getSafeString(wallpaperImageUrlKey, ""),
+            bingAutoUpdateDaily = prefs.getSafeBoolean(bingAutoUpdateDailyKey, true),
+            bingLastUpdatedDay = prefs.getSafeString(bingLastUpdatedDayKey, ""),
+            wallpaperDimAlpha = prefs.getSafeFloat(wallpaperDimAlphaKey, 0.40f).coerceIn(0f, 0.80f),
+            cardGlassAlpha = prefs.getSafeFloat(cardGlassAlphaKey, 0.60f).coerceIn(0.18f, 0.92f),
+            cardGlassBlur = prefs.getSafeFloat(cardGlassBlurKey, 0.35f).coerceIn(0f, 1f),
             showStartClockWidget = parsedWidgets.isEnabled(StartWidgetType.CLOCK),
             startWidgets = parsedWidgets,
-            addressBarAtBottom = prefs[addressBarBottomKey] ?: false,
-            hideBottomNavOnWebPages = prefs[hideBottomNavWebKey] ?: true,
+            addressBarAtBottom = prefs.getSafeBoolean(addressBarBottomKey, false),
+            hideBottomNavOnWebPages = prefs.getSafeBoolean(hideBottomNavWebKey, true),
             toolbarButtons = parsedToolbar,
-            forceDarkWebPages = prefs[forceDarkWebKey] ?: false,
-            hideInRecents = prefs[hideInRecentsKey] ?: false,
-            autoDetectCountryOnLaunch = prefs[autoDetectCountryKey] ?: false,
-            appLockEnabled = prefs[appLockEnabledKey] ?: false,
-            appLockPinHash = prefs[appLockPinHashKey] ?: "",
-            appLockPinSalt = prefs[appLockPinSaltKey] ?: "",
-            appLockBiometricEnabled = prefs[appLockBiometricKey] ?: true,
-            searchEngine = SearchEngine.fromId(prefs[searchEngineKey]),
-            desktopMode = prefs[desktopModeKey] ?: false,
-            adBlockEnabled = prefs[adBlockKey] ?: true,
-            javaScriptEnabled = prefs[jsEnabledKey] ?: true,
-            textZoomPercent = (prefs[textZoomKey] ?: 100).coerceIn(75, 160),
-            autoWipeOnProfileSwitch = prefs[autoWipeKey] ?: true,
-            blockThirdPartyCookies = prefs[blockThirdPartyCookiesKey] ?: true,
-            defaultWebRtcProtection = prefs[defaultWebRtcKey] ?: true,
-            aiEnabled = prefs[aiEnabledKey] ?: true,
-            aiProvider = AiProvider.fromId(prefs[aiProviderKey]),
-            geminiApiKey = prefs[geminiApiKeyKey] ?: "",
-            aiModel = AiModelOption.fromId(prefs[aiModelKey]).id,
-            aiBaseUrl = prefs[aiBaseUrlKey]?.ifBlank { AiModelOption.DEFAULT_BASE_URL }
-                ?: AiModelOption.DEFAULT_BASE_URL,
-            openAiBaseUrl = prefs[openAiBaseUrlKey]?.ifBlank { AiModelOption.DEFAULT_OPENAI_BASE_URL }
-                ?: AiModelOption.DEFAULT_OPENAI_BASE_URL,
-            openAiApiKey = prefs[openAiApiKeyKey] ?: "",
-            openAiModel = prefs[openAiModelKey]?.ifBlank { AiModelOption.DEFAULT_OPENAI_MODEL }
-                ?: AiModelOption.DEFAULT_OPENAI_MODEL
+            forceDarkWebPages = prefs.getSafeBoolean(forceDarkWebKey, false),
+            hideInRecents = prefs.getSafeBoolean(hideInRecentsKey, false),
+            autoDetectCountryOnLaunch = prefs.getSafeBoolean(autoDetectCountryKey, false),
+            appLockEnabled = prefs.getSafeBoolean(appLockEnabledKey, false),
+            appLockPinHash = prefs.getSafeString(appLockPinHashKey, ""),
+            appLockPinSalt = prefs.getSafeString(appLockPinSaltKey, ""),
+            appLockBiometricEnabled = prefs.getSafeBoolean(appLockBiometricKey, true),
+            searchEngine = SearchEngine.fromId(prefs.getSafeStringOrNull(searchEngineKey)),
+            desktopMode = prefs.getSafeBoolean(desktopModeKey, false),
+            adBlockEnabled = prefs.getSafeBoolean(adBlockKey, true),
+            javaScriptEnabled = prefs.getSafeBoolean(jsEnabledKey, true),
+            textZoomPercent = prefs.getSafeInt(textZoomKey, 100).coerceIn(75, 160),
+            autoWipeOnProfileSwitch = prefs.getSafeBoolean(autoWipeKey, true),
+            blockThirdPartyCookies = prefs.getSafeBoolean(blockThirdPartyCookiesKey, true),
+            defaultWebRtcProtection = prefs.getSafeBoolean(defaultWebRtcKey, true),
+            aiEnabled = prefs.getSafeBoolean(aiEnabledKey, true),
+            aiProvider = AiProvider.fromId(prefs.getSafeStringOrNull(aiProviderKey)),
+            geminiApiKey = prefs.getSafeString(geminiApiKeyKey, ""),
+            aiModel = AiModelOption.fromId(prefs.getSafeStringOrNull(aiModelKey)).id,
+            aiBaseUrl = prefs.getSafeString(aiBaseUrlKey, AiModelOption.DEFAULT_BASE_URL)
+                .ifBlank { AiModelOption.DEFAULT_BASE_URL },
+            openAiBaseUrl = prefs.getSafeString(openAiBaseUrlKey, AiModelOption.DEFAULT_OPENAI_BASE_URL)
+                .ifBlank { AiModelOption.DEFAULT_OPENAI_BASE_URL },
+            openAiApiKey = prefs.getSafeString(openAiApiKeyKey, ""),
+            openAiModel = prefs.getSafeString(openAiModelKey, AiModelOption.DEFAULT_OPENAI_MODEL)
+                .ifBlank { AiModelOption.DEFAULT_OPENAI_MODEL }
         )
 
-        val profiles = prefs[profilesKey]?.let { raw ->
+        val profiles = prefs.getSafeStringOrNull(profilesKey)?.let { raw ->
             runCatching {
                 val arr = JSONArray(raw)
                 buildList {
@@ -140,7 +143,7 @@ class ProfileStore(private val context: Context) {
             }.getOrDefault(emptyList())
         }.orEmpty()
 
-        val rawBookmarks = prefs[bookmarksKey]
+        val rawBookmarks = prefs.getSafeStringOrNull(bookmarksKey)
         val bookmarks = rawBookmarks?.let { raw ->
             runCatching {
                 val arr = JSONArray(raw)
@@ -152,7 +155,7 @@ class ProfileStore(private val context: Context) {
             }.getOrDefault(emptyList())
         }.orEmpty()
 
-        val history = prefs[historyKey]?.let { raw ->
+        val history = prefs.getSafeStringOrNull(historyKey)?.let { raw ->
             runCatching {
                 val arr = JSONArray(raw)
                 buildList {
@@ -165,7 +168,7 @@ class ProfileStore(private val context: Context) {
 
         return PersistedCloakState(
             profiles = profiles,
-            activeProfileId = prefs[activeIdKey],
+            activeProfileId = prefs.getSafeStringOrNull(activeIdKey),
             settings = settings,
             bookmarks = bookmarks,
             hasSavedBookmarks = rawBookmarks != null,
@@ -174,71 +177,79 @@ class ProfileStore(private val context: Context) {
     }
 
     suspend fun saveProfiles(profiles: List<DeviceProfile>, activeId: String) {
-        val arr = JSONArray()
-        profiles.forEach { arr.put(it.toStorageJson()) }
-        context.cloakDataStore.edit { prefs ->
-            prefs[profilesKey] = arr.toString()
-            prefs[activeIdKey] = activeId
+        runCatching {
+            val arr = JSONArray()
+            profiles.forEach { arr.put(it.toStorageJson()) }
+            context.cloakDataStore.edit { prefs ->
+                prefs[profilesKey] = arr.toString()
+                prefs[activeIdKey] = activeId
+            }
         }
     }
 
     suspend fun saveSettings(settings: BrowserSettings) {
-        context.cloakDataStore.edit { prefs ->
-            prefs[themeModeKey] = settings.themeMode.id
-            prefs[accentColorKey] = settings.accentColor.id
-            prefs[uiScaleKey] = settings.uiScale.id
-            prefs[startWallpaperKey] = settings.startPageWallpaper.id
-            prefs[customWallpaperPathKey] = settings.customWallpaperPath
-            prefs[wallpaperImageUrlKey] = settings.wallpaperImageUrl
-            prefs[bingAutoUpdateDailyKey] = settings.bingAutoUpdateDaily
-            prefs[bingLastUpdatedDayKey] = settings.bingLastUpdatedDay
-            prefs[wallpaperDimAlphaKey] = settings.wallpaperDimAlpha
-            prefs[cardGlassAlphaKey] = settings.cardGlassAlpha
-            prefs[cardGlassBlurKey] = settings.cardGlassBlur
-            prefs[showStartClockKey] = settings.startWidgets.isEnabled(StartWidgetType.CLOCK)
-            prefs[startWidgetsKey] = settings.startWidgets.toJson().toString()
-            prefs[addressBarBottomKey] = settings.addressBarAtBottom
-            prefs[hideBottomNavWebKey] = settings.hideBottomNavOnWebPages
-            prefs[toolbarButtonsKey] = settings.toolbarButtons.toJson().toString()
-            prefs[forceDarkWebKey] = settings.forceDarkWebPages
-            prefs[hideInRecentsKey] = settings.hideInRecents
-            prefs[autoDetectCountryKey] = settings.autoDetectCountryOnLaunch
-            prefs[appLockEnabledKey] = settings.appLockEnabled
-            prefs[appLockPinHashKey] = settings.appLockPinHash
-            prefs[appLockPinSaltKey] = settings.appLockPinSalt
-            prefs[appLockBiometricKey] = settings.appLockBiometricEnabled
-            prefs[searchEngineKey] = settings.searchEngine.id
-            prefs[desktopModeKey] = settings.desktopMode
-            prefs[adBlockKey] = settings.adBlockEnabled
-            prefs[jsEnabledKey] = settings.javaScriptEnabled
-            prefs[textZoomKey] = settings.textZoomPercent
-            prefs[autoWipeKey] = settings.autoWipeOnProfileSwitch
-            prefs[blockThirdPartyCookiesKey] = settings.blockThirdPartyCookies
-            prefs[defaultWebRtcKey] = settings.defaultWebRtcProtection
-            prefs[aiEnabledKey] = settings.aiEnabled
-            prefs[aiProviderKey] = settings.aiProvider.id
-            prefs[geminiApiKeyKey] = settings.geminiApiKey
-            prefs[aiModelKey] = settings.aiModel
-            prefs[aiBaseUrlKey] = settings.aiBaseUrl
-            prefs[openAiBaseUrlKey] = settings.openAiBaseUrl
-            prefs[openAiApiKeyKey] = settings.openAiApiKey
-            prefs[openAiModelKey] = settings.openAiModel
+        runCatching {
+            context.cloakDataStore.edit { prefs ->
+                prefs[themeModeKey] = settings.themeMode.id
+                prefs[accentColorKey] = settings.accentColor.id
+                prefs[uiScaleKey] = settings.uiScale.id
+                prefs[startWallpaperKey] = settings.startPageWallpaper.id
+                prefs[customWallpaperPathKey] = settings.customWallpaperPath
+                prefs[wallpaperImageUrlKey] = settings.wallpaperImageUrl
+                prefs[bingAutoUpdateDailyKey] = settings.bingAutoUpdateDaily
+                prefs[bingLastUpdatedDayKey] = settings.bingLastUpdatedDay
+                prefs[wallpaperDimAlphaKey] = settings.wallpaperDimAlpha
+                prefs[cardGlassAlphaKey] = settings.cardGlassAlpha
+                prefs[cardGlassBlurKey] = settings.cardGlassBlur
+                prefs[showStartClockKey] = settings.startWidgets.isEnabled(StartWidgetType.CLOCK)
+                prefs[startWidgetsKey] = settings.startWidgets.toJson().toString()
+                prefs[addressBarBottomKey] = settings.addressBarAtBottom
+                prefs[hideBottomNavWebKey] = settings.hideBottomNavOnWebPages
+                prefs[toolbarButtonsKey] = settings.toolbarButtons.toJson().toString()
+                prefs[forceDarkWebKey] = settings.forceDarkWebPages
+                prefs[hideInRecentsKey] = settings.hideInRecents
+                prefs[autoDetectCountryKey] = settings.autoDetectCountryOnLaunch
+                prefs[appLockEnabledKey] = settings.appLockEnabled
+                prefs[appLockPinHashKey] = settings.appLockPinHash
+                prefs[appLockPinSaltKey] = settings.appLockPinSalt
+                prefs[appLockBiometricKey] = settings.appLockBiometricEnabled
+                prefs[searchEngineKey] = settings.searchEngine.id
+                prefs[desktopModeKey] = settings.desktopMode
+                prefs[adBlockKey] = settings.adBlockEnabled
+                prefs[jsEnabledKey] = settings.javaScriptEnabled
+                prefs[textZoomKey] = settings.textZoomPercent
+                prefs[autoWipeKey] = settings.autoWipeOnProfileSwitch
+                prefs[blockThirdPartyCookiesKey] = settings.blockThirdPartyCookies
+                prefs[defaultWebRtcKey] = settings.defaultWebRtcProtection
+                prefs[aiEnabledKey] = settings.aiEnabled
+                prefs[aiProviderKey] = settings.aiProvider.id
+                prefs[geminiApiKeyKey] = settings.geminiApiKey
+                prefs[aiModelKey] = settings.aiModel
+                prefs[aiBaseUrlKey] = settings.aiBaseUrl
+                prefs[openAiBaseUrlKey] = settings.openAiBaseUrl
+                prefs[openAiApiKeyKey] = settings.openAiApiKey
+                prefs[openAiModelKey] = settings.openAiModel
+            }
         }
     }
 
     suspend fun saveBookmarks(bookmarks: List<BookmarkItem>) {
-        val arr = JSONArray()
-        bookmarks.forEach { arr.put(it.toJson()) }
-        context.cloakDataStore.edit { prefs ->
-            prefs[bookmarksKey] = arr.toString()
+        runCatching {
+            val arr = JSONArray()
+            bookmarks.forEach { arr.put(it.toJson()) }
+            context.cloakDataStore.edit { prefs ->
+                prefs[bookmarksKey] = arr.toString()
+            }
         }
     }
 
     suspend fun saveHistory(history: List<HistoryEntry>) {
-        val arr = JSONArray()
-        history.take(400).forEach { arr.put(it.toJson()) }
-        context.cloakDataStore.edit { prefs ->
-            prefs[historyKey] = arr.toString()
+        runCatching {
+            val arr = JSONArray()
+            history.take(400).forEach { arr.put(it.toJson()) }
+            context.cloakDataStore.edit { prefs ->
+                prefs[historyKey] = arr.toString()
+            }
         }
     }
 }

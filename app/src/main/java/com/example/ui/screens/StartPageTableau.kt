@@ -225,12 +225,14 @@ internal fun StartPageTableau(
         if (!weatherEnabled) return@LaunchedEffect
         weatherLoading = true
         weatherError = null
-        val res = StartWidgetsService.fetchWeather(widgetConfig.weatherCity)
-        res.onSuccess {
-            weatherState = it
-            weatherLoading = false
-        }.onFailure { err ->
-            weatherError = err.message ?: "Погода недоступна"
+        try {
+            val res = StartWidgetsService.fetchWeather(widgetConfig.weatherCity)
+            res.onSuccess {
+                weatherState = it
+            }.onFailure { err ->
+                weatherError = err.message ?: "Погода недоступна"
+            }
+        } finally {
             weatherLoading = false
         }
     }
@@ -245,12 +247,14 @@ internal fun StartPageTableau(
         if (!newsEnabled) return@LaunchedEffect
         newsLoading = true
         newsError = null
-        val res = StartWidgetsService.fetchRssNews(widgetConfig.newsRssUrl, maxItems = 7)
-        res.onSuccess {
-            newsItems = it
-            newsLoading = false
-        }.onFailure { err ->
-            newsError = err.message ?: "Лента недоступна"
+        try {
+            val res = StartWidgetsService.fetchRssNews(widgetConfig.newsRssUrl, maxItems = 7)
+            res.onSuccess {
+                newsItems = it
+            }.onFailure { err ->
+                newsError = err.message ?: "Лента недоступна"
+            }
+        } finally {
             newsLoading = false
         }
     }
@@ -1209,22 +1213,25 @@ internal fun StartPageBackdrop(
                     else -> Color(0xFF334155).copy(alpha = 0.16f)
                 }
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    if (size.width <= 0f || size.height <= 0f) return@Canvas
+                    val r1 = (size.width * 0.85f).coerceAtLeast(1f)
+                    val r2 = (size.width * 0.8f).coerceAtLeast(1f)
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(glowPrimary, Color.Transparent),
                             center = Offset(size.width * 0.2f, size.height * 0.18f),
-                            radius = size.width * 0.85f
+                            radius = r1
                         ),
-                        radius = size.width * 0.85f,
+                        radius = r1,
                         center = Offset(size.width * 0.2f, size.height * 0.18f)
                     )
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(glowSecondary, Color.Transparent),
                             center = Offset(size.width * 0.85f, size.height * 0.72f),
-                            radius = size.width * 0.8f
+                            radius = r2
                         ),
-                        radius = size.width * 0.8f,
+                        radius = r2,
                         center = Offset(size.width * 0.85f, size.height * 0.72f)
                     )
                 }

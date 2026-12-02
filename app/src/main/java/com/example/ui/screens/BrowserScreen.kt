@@ -59,6 +59,8 @@ import com.example.data.BrowserSettings
 import com.example.data.DeepMaskingScriptBuilder
 import com.example.data.DeviceProfile
 import com.example.data.GeckoEngineManager
+import com.example.data.GeminiApiClient
+import com.example.data.GeminiResult
 import com.example.data.PageTranslatorEngine
 import com.example.data.TextNodeSegment
 import com.example.ui.theme.isCloakDarkTheme
@@ -166,9 +168,12 @@ fun BrowserScreen(
     var showAiSheet by remember { mutableStateOf(false) }
     var pendingPrompt by remember { mutableStateOf<PendingGeckoPrompt?>(null) }
 
-    // Page translation state per tab
+    // Page translation overlay state (non-destructive: never overwrites GeckoView DOM)
     val translatedTabs = remember { mutableStateMapOf<String, Boolean>() }
+    val translationCache = remember { mutableStateMapOf<String, PageTranslationOverlayState>() }
+    var translationOverlay by remember { mutableStateOf<PageTranslationOverlayState?>(null) }
     var translatingTabId by remember { mutableStateOf<String?>(null) }
+    val copiedTranslationMsg = stringResource(R.string.ai_sheet_copied)
 
     // Fullscreen video state reported by GeckoSession.ContentDelegate.onFullScreen
     var isFullscreenContent by remember { mutableStateOf(false) }
@@ -236,6 +241,7 @@ fun BrowserScreen(
         if (holder == null) return
         if (holder.closed.compareAndSet(false, true)) {
             runCatching {
+                GeckoEngineManager.detachTextExtractor(holder.session)
                 val view = attachedGeckoView
                 if (view != null && view.session === holder.session) {
                     view.releaseSession()
@@ -690,6 +696,7 @@ fun BrowserScreen(
         }
 
         session.open(geckoRuntime)
+        GeckoEngineManager.attachTextExtractor(session)
         sessionPool[tabId] = holder
         return holder
     }
@@ -875,6 +882,15 @@ fun BrowserScreen(
     suspend fun extractActivePageText(): String {
         val url = activeTab.url
         if (!isHttpOrHttps(url)) return ""
+        val holder = sessionPool[activeTab.id]?.takeIf { !it.closed.get() }
+        // 1. Prefer live document.body.innerText via built-in GeckoView WebExtension (works on JS/SPA pages)
+        if (holder != null) {
+            val liveText = GeckoEngineManager.extractLivePageText(holder.session, timeoutMs = 2_500L)
+            if (!liveText.isNullOrBlank()) {
+                return liveText
+            }
+        }
+        // 2. Fallback to clean HTTP document extraction
         val ua = activeProfile?.let { DeepMaskingScriptBuilder.effectiveUserAgent(it, state.isDesktopMode) }
         val doc = GeckoPageContentFetcher.fetchDocument(url, ua) ?: return ""
         return buildString {
@@ -912,61 +928,115 @@ fun BrowserScreen(
         }
     }
 
-    fun toggleTranslateToRussian() {
+    fun runTranslateOverlay(forceRefresh: Boolean = false) {
         val tabId = activeTab.id
         val url = activeTab.url
         if (!isHttpOrHttps(url)) return
-        val holder = sessionPool[tabId]?.takeIf { !it.closed.get() } ?: return
         if (translatingTabId == tabId) return
 
-        val currentlyTranslated = translatedTabs[tabId] == true
-        if (currentlyTranslated) {
-            translatedTabs[tabId] = false
-            runCatching { holder.session.loadUri(url) }
-            onShowMessage(translateRestoredMsg)
+        val cached = translationCache[url]
+        if (!forceRefresh && cached != null && !cached.translatedText.isNullOrBlank()) {
+            translationOverlay = cached
+            translatedTabs[tabId] = true
             return
         }
 
+        val initialProviderLabel = GeminiApiClient.providerDisplayLabel(state.settings)
+        val initialTitle = activeTab.title.ifBlank { url }
         translatingTabId = tabId
-        onShowMessage(translateInProgressMsg)
+        translationOverlay = PageTranslationOverlayState(
+            pageUrl = url,
+            pageTitle = initialTitle,
+            providerLabel = initialProviderLabel,
+            isLoading = true
+        )
+
         coroutineScope.launch {
             try {
-                val ua = activeProfile?.let { DeepMaskingScriptBuilder.effectiveUserAgent(it, state.isDesktopMode) }
-                val doc = GeckoPageContentFetcher.fetchDocument(url, ua)
-                if (doc == null || doc.paragraphs.isEmpty()) {
-                    onShowMessage(translateEmptyMsg)
+                val extractedText = extractActivePageText()
+                if (extractedText.isBlank()) {
+                    translationOverlay = PageTranslationOverlayState(
+                        pageUrl = url,
+                        pageTitle = initialTitle,
+                        providerLabel = initialProviderLabel,
+                        isLoading = false,
+                        errorMessage = translateEmptyMsg
+                    )
                     return@launch
                 }
-                val segments = doc.paragraphs.mapIndexed { idx, text ->
-                    TextNodeSegment(index = idx, text = text)
-                }
-                val result = PageTranslatorEngine.translateSegmentsToRussian(segments, state.settings)
-                result.onSuccess { translatedMap ->
-                    if (translatedMap.isEmpty()) {
-                        onShowMessage(translateEmptyMsg)
-                    } else if (!holder.closed.get()) {
-                        val translatedParagraphs = doc.paragraphs.mapIndexed { idx, orig ->
-                            translatedMap[idx]?.takeIf { it.isNotBlank() } ?: orig
-                        }
-                        val html = GeckoPageContentFetcher.buildCleanArticleHtml(
-                            title = doc.title.ifBlank { activeTab.title },
-                            sourceUrl = url,
-                            badgeLabel = "CloakWeb • Перевод (RU)",
-                            paragraphs = translatedParagraphs,
-                            isDark = isDarkTheme
-                        )
-                        holder.session.load(GeckoSession.Loader().data(html, "text/html"))
-                        translatedTabs[tabId] = true
-                        onShowMessage(translateDoneMsg)
+
+                // 1. Primary path: active AI provider (Pollinations / Gemini / OpenAI-compatible)
+                var finalTranslated: String? = null
+                var usedLabel = initialProviderLabel
+                if (!GeminiApiClient.providerRequiresKey(state.settings)) {
+                    val aiRes = GeminiApiClient.translatePageWithProvider(
+                        settings = state.settings,
+                        pageTitle = initialTitle,
+                        pageText = extractedText
+                    )
+                    if (aiRes is GeminiResult.Success && aiRes.text.isNotBlank()) {
+                        finalTranslated = aiRes.text.trim()
                     }
-                }.onFailure {
-                    onShowMessage(translateFailedMsg)
+                }
+
+                // 2. Reliable fallback: free segment translator if AI key is missing or provider failed
+                if (finalTranslated.isNullOrBlank()) {
+                    val paragraphs = extractedText
+                        .split(Regex("\\n+"))
+                        .map { it.trim() }
+                        .filter { it.length >= 2 }
+                        .take(90)
+                    val segments = paragraphs.mapIndexed { idx, line ->
+                        TextNodeSegment(index = idx, text = line)
+                    }
+                    val fallbackRes = PageTranslatorEngine.translateSegmentsToRussian(segments, state.settings)
+                    fallbackRes.onSuccess { map ->
+                        if (map.isNotEmpty()) {
+                            finalTranslated = paragraphs.mapIndexed { idx, orig ->
+                                map[idx]?.takeIf { it.isNotBlank() } ?: orig
+                            }.joinToString("\n\n")
+                            usedLabel = "Переводчик (резерв)"
+                        }
+                    }
+                }
+
+                if (!finalTranslated.isNullOrBlank()) {
+                    val readyState = PageTranslationOverlayState(
+                        pageUrl = url,
+                        pageTitle = initialTitle,
+                        providerLabel = usedLabel,
+                        isLoading = false,
+                        translatedText = finalTranslated
+                    )
+                    translationCache[url] = readyState
+                    translationOverlay = readyState
+                    translatedTabs[tabId] = true
+                    onShowMessage(translateDoneMsg)
+                } else {
+                    translationOverlay = PageTranslationOverlayState(
+                        pageUrl = url,
+                        pageTitle = initialTitle,
+                        providerLabel = initialProviderLabel,
+                        isLoading = false,
+                        errorMessage = translateFailedMsg
+                    )
                 }
             } finally {
                 if (translatingTabId == tabId) {
                     translatingTabId = null
                 }
             }
+        }
+    }
+
+    fun toggleTranslateToRussian() {
+        val tabId = activeTab.id
+        if (translationOverlay != null) {
+            translationOverlay = null
+            translatedTabs[tabId] = false
+            onShowMessage(translateRestoredMsg)
+        } else {
+            runTranslateOverlay(forceRefresh = false)
         }
     }
 
@@ -1279,7 +1349,20 @@ fun BrowserScreen(
         )
     }
 
-    // Built-in AI Assistant ModalBottomSheet
+    val activeTranslationOverlay = translationOverlay
+    if (activeTranslationOverlay != null) {
+        TranslatedPageOverlayDialog(
+            overlayState = activeTranslationOverlay,
+            onRetry = { runTranslateOverlay(forceRefresh = true) },
+            onCopied = { onShowMessage(copiedTranslationMsg) },
+            onDismiss = {
+                translationOverlay = null
+                translatedTabs[activeTab.id] = false
+            }
+        )
+    }
+
+    // Built-in AI Assistant Dialog
     if (showAiSheet) {
         AiAssistantSheet(
             activeTab = activeTab,
