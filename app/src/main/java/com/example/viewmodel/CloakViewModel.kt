@@ -978,6 +978,10 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings { it.copy(searchEngine = engine) }
     }
 
+    fun setOpenLinksInApps(enabled: Boolean) {
+        updateSettings { it.copy(openLinksInApps = enabled) }
+    }
+
     fun setStartPageWallpaper(wallpaper: StartPageWallpaper) {
         updateSettings { it.copy(startPageWallpaper = wallpaper) }
     }

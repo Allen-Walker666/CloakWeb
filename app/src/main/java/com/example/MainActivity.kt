@@ -1,8 +1,10 @@
 package com.example
 
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -11,6 +13,7 @@ import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -84,6 +87,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.CrashReporter
+import com.example.data.GeckoEngineManager
 import com.example.ui.screens.AppLockScreen
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.HistorySheet
@@ -100,6 +104,8 @@ import com.example.viewmodel.CloakViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
 import java.io.File
 
 const val ROUTE_BROWSER = "browser"
@@ -111,6 +117,43 @@ class MainActivity : FragmentActivity() {
 
     private var activeFileCallback: ((Array<Uri>?) -> Unit)? = null
     private var activeFileAllowMultiple: Boolean = true
+    private var pendingGeckoIntentResult: GeckoResult<Intent>? = null
+    internal var onExternalActivityStarted: (() -> Unit)? = null
+
+    private val geckoIntentSenderLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { activityResult ->
+        val pending = pendingGeckoIntentResult
+        pendingGeckoIntentResult = null
+        if (pending != null) {
+            if (activityResult.resultCode == RESULT_OK) {
+                pending.complete(activityResult.data ?: Intent())
+            } else {
+                pending.completeExceptionally(
+                    IllegalStateException("Activity cancelled (code=${activityResult.resultCode})")
+                )
+            }
+        }
+    }
+
+    private val geckoActivityDelegate = GeckoRuntime.ActivityDelegate { pendingIntent: PendingIntent ->
+        runCatching {
+            pendingGeckoIntentResult?.completeExceptionally(
+                IllegalStateException("Superseded by a new activity request")
+            )
+        }
+        val result = GeckoResult<Intent>()
+        pendingGeckoIntentResult = result
+        try {
+            onExternalActivityStarted?.invoke()
+            val request = IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+            geckoIntentSenderLauncher.launch(request)
+        } catch (t: Throwable) {
+            pendingGeckoIntentResult = null
+            result.completeExceptionally(t)
+        }
+        result
+    }
 
     private val pickImagesLauncher = registerForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(10)
@@ -237,6 +280,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashReporter.install(applicationContext)
+        GeckoEngineManager.setActivityDelegate(geckoActivityDelegate)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
@@ -276,6 +320,14 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        GeckoEngineManager.setActivityDelegate(null)
+        runCatching {
+            pendingGeckoIntentResult?.completeExceptionally(
+                IllegalStateException("Activity destroyed")
+            )
+        }
+        pendingGeckoIntentResult = null
+        onExternalActivityStarted = null
         runCatching { activeFileCallback?.invoke(null) }
         activeFileCallback = null
         wallpaperCallback = null
@@ -357,6 +409,15 @@ private fun CloakWebRoot(
     }
 
     val context = LocalContext.current
+    DisposableEffect(context) {
+        val activity = context as? MainActivity
+        activity?.onExternalActivityStarted = { suppressNextAutoLock.value = true }
+        onDispose {
+            if (activity?.onExternalActivityStarted != null) {
+                activity.onExternalActivityStarted = null
+            }
+        }
+    }
     var pendingCrashReport by remember { mutableStateOf(CrashReporter.peekLastCrashReport(context)) }
     val crashCopiedText = stringResource(R.string.crash_dialog_copied)
 
@@ -729,6 +790,7 @@ private fun CloakWebApp(
                             onImportBackupJson = viewModel::importBackupJson,
                             onSearchEngineChange = viewModel::setSearchEngine,
                             onDesktopModeChange = viewModel::setDesktopMode,
+                            onOpenLinksInAppsChange = viewModel::setOpenLinksInApps,
                             onAdBlockChange = viewModel::setAdBlockEnabled,
                             onJavaScriptChange = viewModel::setJavaScriptEnabled,
                             onTextZoomChange = viewModel::setTextZoomPercent,

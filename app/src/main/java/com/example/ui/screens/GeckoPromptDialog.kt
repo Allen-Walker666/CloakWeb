@@ -1,26 +1,39 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import java.net.HttpURLConnection
@@ -41,6 +54,26 @@ internal sealed class PendingGeckoPrompt {
 
     data class TextInput(
         val prompt: GeckoSession.PromptDelegate.TextPrompt,
+        override val result: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>
+    ) : PendingGeckoPrompt()
+
+    data class Auth(
+        val prompt: GeckoSession.PromptDelegate.AuthPrompt,
+        override val result: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>
+    ) : PendingGeckoPrompt()
+
+    data class Choice(
+        val prompt: GeckoSession.PromptDelegate.ChoicePrompt,
+        override val result: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>
+    ) : PendingGeckoPrompt()
+
+    data class Popup(
+        val prompt: GeckoSession.PromptDelegate.PopupPrompt,
+        override val result: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>
+    ) : PendingGeckoPrompt()
+
+    data class BeforeUnload(
+        val prompt: GeckoSession.PromptDelegate.BeforeUnloadPrompt,
         override val result: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>
     ) : PendingGeckoPrompt()
 }
@@ -176,6 +209,286 @@ internal fun GeckoPromptDialog(
                             onConsumed()
                         },
                         modifier = Modifier.testTag("gecko_prompt_cancel_btn")
+                    ) {
+                        Text(cancelLabel)
+                    }
+                }
+            )
+        }
+
+        is PendingGeckoPrompt.Auth -> {
+            val onlyPassword = (pending.prompt.authOptions.flags and
+                GeckoSession.PromptDelegate.AuthPrompt.AuthOptions.Flags.ONLY_PASSWORD) != 0
+            var username by remember(pending) {
+                mutableStateOf(pending.prompt.authOptions.username.orEmpty())
+            }
+            var password by remember(pending) {
+                mutableStateOf(pending.prompt.authOptions.password.orEmpty())
+            }
+            val authTitle = pending.prompt.title?.takeIf { it.isNotBlank() }
+                ?: stringResource(R.string.browser_auth_prompt_title)
+            AlertDialog(
+                onDismissRequest = {
+                    pending.result.complete(pending.prompt.dismiss())
+                    onConsumed()
+                },
+                title = { Text(text = authTitle, style = MaterialTheme.typography.titleMedium) },
+                text = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val msg = pending.prompt.message.orEmpty()
+                        if (msg.isNotBlank()) {
+                            Text(text = msg, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (!onlyPassword) {
+                            OutlinedTextField(
+                                value = username,
+                                onValueChange = { username = it },
+                                label = { Text(stringResource(R.string.browser_auth_username)) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("gecko_auth_username")
+                            )
+                        }
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text(stringResource(R.string.browser_auth_password)) },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gecko_auth_password")
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val response = if (onlyPassword) {
+                                pending.prompt.confirm(password)
+                            } else {
+                                pending.prompt.confirm(username, password)
+                            }
+                            pending.result.complete(response)
+                            onConsumed()
+                        },
+                        modifier = Modifier.testTag("gecko_auth_submit_btn")
+                    ) {
+                        Text(stringResource(R.string.browser_auth_submit))
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            pending.result.complete(pending.prompt.dismiss())
+                            onConsumed()
+                        },
+                        modifier = Modifier.testTag("gecko_auth_cancel_btn")
+                    ) {
+                        Text(cancelLabel)
+                    }
+                }
+            )
+        }
+
+        is PendingGeckoPrompt.Choice -> {
+            val isMulti = pending.prompt.type == GeckoSession.PromptDelegate.ChoicePrompt.Type.MULTIPLE
+            val flatChoices = remember(pending) {
+                buildList {
+                    fun collect(items: Array<GeckoSession.PromptDelegate.ChoicePrompt.Choice>?) {
+                        items?.forEach { choice ->
+                            if (!choice.separator) {
+                                if (!choice.items.isNullOrEmpty()) {
+                                    collect(choice.items)
+                                } else {
+                                    add(choice)
+                                }
+                            }
+                        }
+                    }
+                    collect(pending.prompt.choices)
+                }
+            }
+            val selectedIds = remember(pending) {
+                mutableStateListOf<String>().apply {
+                    flatChoices.filter { it.selected }.forEach { add(it.id) }
+                }
+            }
+            val titleText = pending.prompt.title?.takeIf { it.isNotBlank() }
+                ?: stringResource(R.string.browser_choice_prompt_title)
+
+            AlertDialog(
+                onDismissRequest = {
+                    pending.result.complete(pending.prompt.dismiss())
+                    onConsumed()
+                },
+                title = { Text(text = titleText, style = MaterialTheme.typography.titleMedium) },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        flatChoices.forEach { choice ->
+                            val isSelected = choice.id in selectedIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable(enabled = !choice.disabled) {
+                                        if (isMulti) {
+                                            if (isSelected) {
+                                                selectedIds.remove(choice.id)
+                                            } else {
+                                                selectedIds.add(choice.id)
+                                            }
+                                        } else {
+                                            pending.result.complete(pending.prompt.confirm(choice))
+                                            onConsumed()
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (isMulti) {
+                                    Checkbox(
+                                        checked = isSelected,
+                                        enabled = !choice.disabled,
+                                        onCheckedChange = null
+                                    )
+                                } else {
+                                    RadioButton(
+                                        selected = isSelected,
+                                        enabled = !choice.disabled,
+                                        onClick = null
+                                    )
+                                }
+                                Text(
+                                    text = choice.label.orEmpty(),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (choice.disabled) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (isMulti) {
+                        TextButton(
+                            onClick = {
+                                pending.result.complete(pending.prompt.confirm(selectedIds.toTypedArray()))
+                                onConsumed()
+                            },
+                            modifier = Modifier.testTag("gecko_choice_ok_btn")
+                        ) {
+                            Text(okLabel)
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            pending.result.complete(pending.prompt.dismiss())
+                            onConsumed()
+                        },
+                        modifier = Modifier.testTag("gecko_choice_cancel_btn")
+                    ) {
+                        Text(cancelLabel)
+                    }
+                }
+            )
+        }
+
+        is PendingGeckoPrompt.Popup -> {
+            val targetHost = pending.prompt.targetUri.orEmpty().ifBlank { "popup" }
+            AlertDialog(
+                onDismissRequest = {
+                    pending.result.complete(pending.prompt.confirm(AllowOrDeny.DENY))
+                    onConsumed()
+                },
+                title = {
+                    Text(
+                        text = stringResource(R.string.browser_popup_allow_title),
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                },
+                text = {
+                    Text(
+                        text = stringResource(R.string.browser_popup_allow_desc, targetHost),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pending.result.complete(pending.prompt.confirm(AllowOrDeny.ALLOW))
+                            onConsumed()
+                        },
+                        modifier = Modifier.testTag("gecko_popup_allow_btn")
+                    ) {
+                        Text(stringResource(R.string.browser_popup_allow_btn))
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            pending.result.complete(pending.prompt.confirm(AllowOrDeny.DENY))
+                            onConsumed()
+                        },
+                        modifier = Modifier.testTag("gecko_popup_deny_btn")
+                    ) {
+                        Text(cancelLabel)
+                    }
+                }
+            )
+        }
+
+        is PendingGeckoPrompt.BeforeUnload -> {
+            AlertDialog(
+                onDismissRequest = {
+                    pending.result.complete(pending.prompt.confirm(AllowOrDeny.DENY))
+                    onConsumed()
+                },
+                title = {
+                    Text(
+                        text = stringResource(R.string.browser_before_unload_title),
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                },
+                text = {
+                    Text(
+                        text = stringResource(R.string.browser_before_unload_desc),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pending.result.complete(pending.prompt.confirm(AllowOrDeny.ALLOW))
+                            onConsumed()
+                        },
+                        modifier = Modifier.testTag("gecko_before_unload_leave_btn")
+                    ) {
+                        Text(stringResource(R.string.browser_before_unload_leave))
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            pending.result.complete(pending.prompt.confirm(AllowOrDeny.DENY))
+                            onConsumed()
+                        },
+                        modifier = Modifier.testTag("gecko_before_unload_cancel_btn")
                     ) {
                         Text(cancelLabel)
                     }

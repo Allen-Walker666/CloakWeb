@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.view.ViewGroup
 import android.webkit.URLUtil
@@ -86,7 +87,8 @@ private class TabGeckoHolder(
     var progress: Int = 0,
     var lastLoadedUrl: String = "",
     var lastLoadedReloadNonce: Long = -1L,
-    var lastAppliedSettingsSignature: String = ""
+    var lastAppliedSettingsSignature: String = "",
+    var isGoogleAuth: Boolean = false
 )
 
 private tailrec fun Context.findMainActivity(): MainActivity? = when (this) {
@@ -95,8 +97,8 @@ private tailrec fun Context.findMainActivity(): MainActivity? = when (this) {
     else -> null
 }
 
-private val BLOCKED_WEB_SCHEMES = setOf(
-    "javascript", "vbscript", "file", "content"
+private val BLOCKED_EXTERNAL_SCHEMES = setOf(
+    "vbscript", "file", "content"
 )
 
 private fun isHttpOrHttps(url: String?): Boolean {
@@ -105,11 +107,8 @@ private fun isHttpOrHttps(url: String?): Boolean {
     return scheme == "http" || scheme == "https"
 }
 
-private fun isAllowedInternalUri(url: String?): Boolean {
-    if (url.isNullOrBlank()) return false
-    val scheme = runCatching { Uri.parse(url).scheme?.lowercase() }.getOrNull()
-    return scheme == "http" || scheme == "https" || scheme == "about" || scheme == "data" || scheme == "blob"
-}
+private fun isInternalNonHttpScheme(scheme: String): Boolean =
+    scheme == "about" || scheme == "data" || scheme == "blob" || scheme == "javascript"
 
 @Composable
 fun BrowserScreen(
@@ -167,6 +166,7 @@ fun BrowserScreen(
     var contextMenuTarget by remember { mutableStateOf<WebContextTarget?>(null) }
     var showAiSheet by remember { mutableStateOf(false) }
     var pendingPrompt by remember { mutableStateOf<PendingGeckoPrompt?>(null) }
+    var activePopup by remember { mutableStateOf<PopupGeckoHolder?>(null) }
 
     // Page translation overlay state (non-destructive: never overwrites GeckoView DOM)
     val translatedTabs = remember { mutableStateMapOf<String, Boolean>() }
@@ -230,6 +230,41 @@ fun BrowserScreen(
         )
     }
 
+    fun recalculateGoogleAuthCookieBypass() {
+        val anyTabInAuth = sessionPool.values.any { !it.closed.get() && it.isGoogleAuth }
+        val popupInAuth = activePopup?.let { !it.closed.get() && it.isGoogleAuth } == true
+        GeckoEngineManager.setGoogleAuthCookieBypass(
+            active = anyTabInAuth || popupInAuth,
+            settings = currentSettings,
+            activeProfile = currentProfile
+        )
+    }
+
+    fun closePopup(popup: PopupGeckoHolder?) {
+        if (popup == null) return
+        if (popup.closed.compareAndSet(false, true)) {
+            runCatching {
+                popup.attachedView?.let { view ->
+                    if (view.session === popup.session) {
+                        view.releaseSession()
+                    }
+                }
+                popup.attachedView = null
+                popup.session.navigationDelegate = null
+                popup.session.progressDelegate = null
+                popup.session.contentDelegate = null
+                popup.session.promptDelegate = null
+                if (popup.session.isOpen) {
+                    popup.session.close()
+                }
+            }
+        }
+        if (activePopup?.id == popup.id) {
+            activePopup = null
+        }
+        recalculateGoogleAuthCookieBypass()
+    }
+
     fun closeHolder(holder: TabGeckoHolder?) {
         if (holder == null) return
         if (holder.closed.compareAndSet(false, true)) {
@@ -249,6 +284,7 @@ fun BrowserScreen(
                 }
             }
         }
+        recalculateGoogleAuthCookieBypass()
     }
 
     fun closeFindInPage() {
@@ -355,55 +391,352 @@ fun BrowserScreen(
     fun handleExternalUri(session: GeckoSession?, rawUri: String): Boolean {
         val uri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return true
         val scheme = uri.scheme?.lowercase().orEmpty()
-        if (scheme.isEmpty() || scheme in BLOCKED_WEB_SCHEMES) {
+        if (scheme.isEmpty() || scheme in BLOCKED_EXTERNAL_SCHEMES) {
             currentBlockedCallback()
             return true
         }
-        if (isAllowedInternalUri(rawUri)) {
+        if (scheme == "http" || scheme == "https" || isInternalNonHttpScheme(scheme)) {
             return false
         }
 
-        if (scheme == "intent") {
-            val parsedIntent = runCatching {
-                Intent.parseUri(rawUri, Intent.URI_INTENT_SCHEME)
-            }.getOrNull()
-            if (parsedIntent == null) {
-                currentBlockedCallback()
-                return true
-            }
-            parsedIntent.component = null
-            parsedIntent.selector = null
-            parsedIntent.addCategory(Intent.CATEGORY_BROWSABLE)
-            parsedIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-
-            try {
-                currentExternalLaunchCallback()
-                context.startActivity(parsedIntent)
-            } catch (_: ActivityNotFoundException) {
-                val fallback = parsedIntent.getStringExtra("browser_fallback_url")
-                val fallbackUri = fallback?.let { runCatching { Uri.parse(it) }.getOrNull() }
-                val fallbackScheme = fallbackUri?.scheme?.lowercase()
-                if ((fallbackScheme == "http" || fallbackScheme == "https") && !fallbackUri.host.isNullOrBlank()) {
-                    session?.loadUri(fallback)
-                } else {
-                    currentShowMessageCallback(externalNoAppMsg)
-                }
-            } catch (_: Throwable) {
-                currentShowMessageCallback(externalNoAppMsg)
-            }
+        val parsedIntent = runCatching {
+            Intent.parseUri(rawUri, Intent.URI_INTENT_SCHEME)
+        }.getOrNull()
+        if (parsedIntent == null) {
+            currentBlockedCallback()
             return true
         }
 
-        val externalIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Prevent explicit component/selector hijacking while preserving target package
+        // (including com.google.android.gms for Passkeys/FIDO2 and native bank/messenger apps).
+        parsedIntent.component = null
+        parsedIntent.selector = null
+        if (parsedIntent.`package` != "com.google.android.gms") {
+            parsedIntent.addCategory(Intent.CATEGORY_BROWSABLE)
         }
+        parsedIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
         try {
             currentExternalLaunchCallback()
-            context.startActivity(externalIntent)
+            context.startActivity(parsedIntent)
+        } catch (_: ActivityNotFoundException) {
+            val fallback = parsedIntent.getStringExtra("browser_fallback_url")
+            val fallbackUri = fallback?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            val fallbackScheme = fallbackUri?.scheme?.lowercase()
+            if ((fallbackScheme == "http" || fallbackScheme == "https") && !fallbackUri.host.isNullOrBlank()) {
+                session?.loadUri(fallback)
+            } else {
+                currentShowMessageCallback(externalNoAppMsg)
+            }
         } catch (_: Throwable) {
             currentShowMessageCallback(externalNoAppMsg)
         }
+        // Always DENY external schemes so GeckoView never renders a protocol error screen.
         return true
+    }
+
+    fun handleLoadRequest(
+        session: GeckoSession,
+        request: GeckoSession.NavigationDelegate.LoadRequest,
+        isPopup: Boolean,
+        wasGoogleAuth: Boolean,
+        onAuthFlagChanged: (Boolean) -> Unit
+    ): GeckoResult<AllowOrDeny> {
+        val rawUri = request.uri
+        val parsedUri = runCatching { Uri.parse(rawUri) }.getOrNull()
+        val scheme = parsedUri?.scheme?.lowercase().orEmpty()
+
+        if (scheme.isEmpty() || scheme in BLOCKED_EXTERNAL_SCHEMES) {
+            currentBlockedCallback()
+            return GeckoResult.fromValue(AllowOrDeny.DENY)
+        }
+
+        if (isInternalNonHttpScheme(scheme)) {
+            return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+        }
+
+        if (scheme == "http" || scheme == "https") {
+            val isGoogleAuth = GeckoEngineManager.isGoogleAuthUrl(rawUri)
+            if (isGoogleAuth != wasGoogleAuth) {
+                currentProfile?.let { profile ->
+                    GeckoEngineManager.applySessionAuthPolicy(
+                        session = session,
+                        url = rawUri,
+                        profile = profile,
+                        isDesktopMode = currentSettings.desktopMode,
+                        settings = currentSettings
+                    )
+                }
+                onAuthFlagChanged(isGoogleAuth)
+                recalculateGoogleAuthCookieBypass()
+            }
+
+            // App Links (YouTube, Telegram, banks, marketplaces): hand off to dedicated native apps
+            // when enabled, not an internal redirect, and not a Google Auth domain.
+            if (
+                scheme == "https" &&
+                !isPopup &&
+                currentSettings.openLinksInApps &&
+                !request.isRedirect &&
+                !isGoogleAuth &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            ) {
+                val appLinkIntent = Intent(Intent.ACTION_VIEW, parsedUri).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER
+                    )
+                }
+                try {
+                    currentExternalLaunchCallback()
+                    context.startActivity(appLinkIntent)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                } catch (_: ActivityNotFoundException) {
+                    return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+                } catch (_: Throwable) {
+                    return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+                }
+            }
+
+            return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+        }
+
+        // Non-standard schemes & intent:// links
+        handleExternalUri(session, rawUri)
+        return GeckoResult.fromValue(AllowOrDeny.DENY)
+    }
+
+    fun createSharedPromptDelegate(): GeckoSession.PromptDelegate =
+        object : GeckoSession.PromptDelegate {
+            override fun onAlertPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                pendingPrompt = PendingGeckoPrompt.Alert(prompt, result)
+                return result
+            }
+
+            override fun onButtonPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                pendingPrompt = PendingGeckoPrompt.Confirm(prompt, result)
+                return result
+            }
+
+            override fun onTextPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                pendingPrompt = PendingGeckoPrompt.TextInput(prompt, result)
+                return result
+            }
+
+            override fun onAuthPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AuthPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                pendingPrompt = PendingGeckoPrompt.Auth(prompt, result)
+                return result
+            }
+
+            override fun onChoicePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ChoicePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                pendingPrompt = PendingGeckoPrompt.Choice(prompt, result)
+                return result
+            }
+
+            override fun onPopupPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.PopupPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val target = prompt.targetUri
+                if (target.isNullOrBlank() || target == "about:blank" || GeckoEngineManager.isGoogleAuthUrl(target)) {
+                    return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.ALLOW))
+                }
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                pendingPrompt = PendingGeckoPrompt.Popup(prompt, result)
+                return result
+            }
+
+            override fun onBeforeUnloadPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.BeforeUnloadPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                pendingPrompt = PendingGeckoPrompt.BeforeUnload(prompt, result)
+                return result
+            }
+
+            override fun onFilePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.FilePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val activity = (context as? MainActivity) ?: context.findMainActivity()
+                if (activity == null) {
+                    result.complete(prompt.dismiss())
+                    return result
+                }
+                val allowMultiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
+                currentExternalLaunchCallback()
+                activity.openWebFileChooser(
+                    acceptTypes = prompt.mimeTypes,
+                    allowMultiple = allowMultiple
+                ) { uris ->
+                    if (uris.isNullOrEmpty()) {
+                        result.complete(prompt.dismiss())
+                    } else if (allowMultiple) {
+                        result.complete(prompt.confirm(context, uris))
+                    } else {
+                        result.complete(prompt.confirm(context, uris.first()))
+                    }
+                }
+                return result
+            }
+        }
+
+    fun openChildPopupSession(
+        parentSession: GeckoSession,
+        uri: String,
+        isIncognito: Boolean
+    ): GeckoResult<GeckoSession> {
+        val scheme = runCatching { Uri.parse(uri).scheme?.lowercase().orEmpty() }.getOrDefault("")
+        if (uri.isNotBlank() && uri != "about:blank" && scheme.isNotEmpty() &&
+            scheme != "http" && scheme != "https" && !isInternalNonHttpScheme(scheme)
+        ) {
+            handleExternalUri(parentSession, uri)
+            return GeckoResult.fromValue(null)
+        }
+
+        val profile = currentProfile ?: return GeckoResult.fromValue(null)
+        val initialIsGoogleAuth = GeckoEngineManager.isGoogleAuthUrl(uri)
+
+        // Ensure runtime exists before GeckoView opens the returned child session
+        GeckoEngineManager.getOrCreateRuntime(
+            context = context.applicationContext,
+            settings = currentSettings,
+            activeProfile = profile
+        )
+
+        // Replace any previously lingering popup cleanly
+        activePopup?.let { closePopup(it) }
+
+        val childSession = GeckoEngineManager.createChildPopupSession(
+            profile = profile,
+            isDesktopMode = currentSettings.desktopMode,
+            isIncognito = isIncognito,
+            settings = currentSettings,
+            initialUrl = uri
+        )
+
+        val popupHolder = PopupGeckoHolder(
+            session = childSession,
+            profileId = profile.id,
+            isIncognito = isIncognito,
+            initialUrl = uri,
+            initialIsGoogleAuth = initialIsGoogleAuth
+        )
+
+        childSession.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean
+            ) {
+                if (popupHolder.closed.get()) return
+                if (!url.isNullOrBlank() && url != "about:blank" && !url.startsWith("data:")) {
+                    popupHolder.currentUrl = url
+                }
+            }
+
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                if (popupHolder.closed.get()) return
+                popupHolder.canGoBack = canGoBack
+            }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny> = handleLoadRequest(
+                session = session,
+                request = request,
+                isPopup = true,
+                wasGoogleAuth = popupHolder.isGoogleAuth,
+                onAuthFlagChanged = { isAuth -> popupHolder.isGoogleAuth = isAuth }
+            )
+
+            override fun onNewSession(
+                session: GeckoSession,
+                nestedUri: String
+            ): GeckoResult<GeckoSession> {
+                if (isHttpOrHttps(nestedUri)) {
+                    session.loadUri(nestedUri)
+                } else if (nestedUri.isNotBlank() && nestedUri != "about:blank") {
+                    handleExternalUri(session, nestedUri)
+                }
+                return GeckoResult.fromValue(null)
+            }
+        }
+
+        childSession.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                if (popupHolder.closed.get()) return
+                if (url.isNotBlank() && url != "about:blank" && !url.startsWith("data:")) {
+                    popupHolder.currentUrl = url
+                }
+                popupHolder.isLoading = true
+                popupHolder.progress = 15
+            }
+
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                if (popupHolder.closed.get()) return
+                popupHolder.progress = progress.coerceIn(0, 100)
+                popupHolder.isLoading = progress < 100
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                if (popupHolder.closed.get()) return
+                popupHolder.isLoading = false
+                popupHolder.progress = 100
+            }
+        }
+
+        childSession.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                if (popupHolder.closed.get()) return
+                if (!title.isNullOrBlank()) {
+                    popupHolder.currentTitle = title
+                }
+            }
+
+            override fun onCloseRequest(session: GeckoSession) {
+                closePopup(popupHolder)
+            }
+
+            override fun onCrash(session: GeckoSession) {
+                closePopup(popupHolder)
+            }
+
+            override fun onKill(session: GeckoSession) {
+                closePopup(popupHolder)
+            }
+        }
+
+        childSession.promptDelegate = createSharedPromptDelegate()
+
+        activePopup = popupHolder
+        recalculateGoogleAuthCookieBypass()
+        // Return unopened childSession so GeckoView opens it with window.opener preserved
+        return GeckoResult.fromValue(childSession)
     }
 
     fun shareUrl(url: String, title: String = "") {
@@ -492,28 +825,22 @@ fun BrowserScreen(
             override fun onLoadRequest(
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest
-            ): GeckoResult<AllowOrDeny> {
-                val uri = request.uri
-                if (isAllowedInternalUri(uri)) {
-                    return GeckoResult.fromValue(AllowOrDeny.ALLOW)
-                }
-                val handledExternally = handleExternalUri(session, uri)
-                return GeckoResult.fromValue(
-                    if (handledExternally) AllowOrDeny.DENY else AllowOrDeny.ALLOW
-                )
-            }
+            ): GeckoResult<AllowOrDeny> = handleLoadRequest(
+                session = session,
+                request = request,
+                isPopup = false,
+                wasGoogleAuth = holder.isGoogleAuth,
+                onAuthFlagChanged = { isAuth -> holder.isGoogleAuth = isAuth }
+            )
 
             override fun onNewSession(
                 session: GeckoSession,
                 uri: String
-            ): GeckoResult<GeckoSession> {
-                if (isHttpOrHttps(uri)) {
-                    currentNewTabCallback(uri)
-                } else if (uri.isNotBlank() && uri != "about:blank") {
-                    handleExternalUri(session, uri)
-                }
-                return GeckoResult.fromValue(null)
-            }
+            ): GeckoResult<GeckoSession> = openChildPopupSession(
+                parentSession = session,
+                uri = uri,
+                isIncognito = holder.isIncognito
+            )
         }
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
@@ -618,61 +945,7 @@ fun BrowserScreen(
             }
         }
 
-        session.promptDelegate = object : GeckoSession.PromptDelegate {
-            override fun onAlertPrompt(
-                session: GeckoSession,
-                prompt: GeckoSession.PromptDelegate.AlertPrompt
-            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
-                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
-                pendingPrompt = PendingGeckoPrompt.Alert(prompt, result)
-                return result
-            }
-
-            override fun onButtonPrompt(
-                session: GeckoSession,
-                prompt: GeckoSession.PromptDelegate.ButtonPrompt
-            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
-                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
-                pendingPrompt = PendingGeckoPrompt.Confirm(prompt, result)
-                return result
-            }
-
-            override fun onTextPrompt(
-                session: GeckoSession,
-                prompt: GeckoSession.PromptDelegate.TextPrompt
-            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
-                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
-                pendingPrompt = PendingGeckoPrompt.TextInput(prompt, result)
-                return result
-            }
-
-            override fun onFilePrompt(
-                session: GeckoSession,
-                prompt: GeckoSession.PromptDelegate.FilePrompt
-            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
-                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
-                val activity = (context as? MainActivity) ?: context.findMainActivity()
-                if (activity == null) {
-                    result.complete(prompt.dismiss())
-                    return result
-                }
-                val allowMultiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
-                currentExternalLaunchCallback()
-                activity.openWebFileChooser(
-                    acceptTypes = prompt.mimeTypes,
-                    allowMultiple = allowMultiple
-                ) { uris ->
-                    if (uris.isNullOrEmpty()) {
-                        result.complete(prompt.dismiss())
-                    } else if (allowMultiple) {
-                        result.complete(prompt.confirm(context, uris))
-                    } else {
-                        result.complete(prompt.confirm(context, uris.first()))
-                    }
-                }
-                return result
-            }
-        }
+        session.promptDelegate = createSharedPromptDelegate()
 
         session.historyDelegate = object : GeckoSession.HistoryDelegate {
             override fun onVisited(
@@ -753,6 +1026,7 @@ fun BrowserScreen(
                 isFullscreenContent = false
                 currentFullscreenCallback(false)
             }
+            closePopup(activePopup)
             attachedGeckoView?.let { view ->
                 runCatching {
                     if (view.session != null) {
@@ -763,6 +1037,7 @@ fun BrowserScreen(
             attachedGeckoView = null
             sessionPool.values.toList().forEach { closeHolder(it) }
             sessionPool.clear()
+            GeckoEngineManager.setGoogleAuthCookieBypass(false, currentSettings, currentProfile)
         }
     }
 
@@ -796,12 +1071,22 @@ fun BrowserScreen(
         val settingsChanged = holder.lastAppliedSettingsSignature != newSig
         if (settingsChanged) {
             holder.lastAppliedSettingsSignature = newSig
-            GeckoEngineManager.updateMutableSessionSettings(
-                session = holder.session,
-                profile = profile,
-                isDesktopMode = state.settings.desktopMode,
-                settings = state.settings
-            )
+            if (holder.isGoogleAuth) {
+                GeckoEngineManager.applySessionAuthPolicy(
+                    session = holder.session,
+                    url = holder.currentUrl.ifBlank { activeTab.url },
+                    profile = profile,
+                    isDesktopMode = state.settings.desktopMode,
+                    settings = state.settings
+                )
+            } else {
+                GeckoEngineManager.updateMutableSessionSettings(
+                    session = holder.session,
+                    profile = profile,
+                    isDesktopMode = state.settings.desktopMode,
+                    settings = state.settings
+                )
+            }
         }
 
         val needsLoad = containerChanged ||
@@ -823,6 +1108,18 @@ fun BrowserScreen(
             } else {
                 activeTab.url
             }
+            val targetIsGoogleAuth = !activeTab.isSelfTest && GeckoEngineManager.isGoogleAuthUrl(targetUrl)
+            if (targetIsGoogleAuth != holder.isGoogleAuth) {
+                holder.isGoogleAuth = targetIsGoogleAuth
+                GeckoEngineManager.applySessionAuthPolicy(
+                    session = holder.session,
+                    url = targetUrl,
+                    profile = profile,
+                    isDesktopMode = state.settings.desktopMode,
+                    settings = state.settings
+                )
+                recalculateGoogleAuthCookieBypass()
+            }
             holder.lastLoadedUrl = targetUrl
             holder.lastLoadedReloadNonce = activeTab.reloadNonce
             runCatching {
@@ -835,7 +1132,7 @@ fun BrowserScreen(
                     holder.session.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
                 } else {
                     val loader = GeckoSession.Loader().uri(targetUrl)
-                    if (profile.layers.navigatorAndLocale && isHttpOrHttps(targetUrl)) {
+                    if (!targetIsGoogleAuth && profile.layers.navigatorAndLocale && isHttpOrHttps(targetUrl)) {
                         loader.additionalHeaders(
                             mapOf("Accept-Language" to profile.locale.buildAcceptLanguageHeader())
                         )
@@ -1316,7 +1613,16 @@ fun BrowserScreen(
         }
     }
 
-    // JavaScript alert / confirm / prompt dialogs from GeckoSession.PromptDelegate
+    // Child popup window for window.open / Google OAuth preserving window.opener & session cookies
+    val currentPopup = activePopup
+    if (currentPopup != null && !currentPopup.closed.get()) {
+        PopupGeckoDialog(
+            popup = currentPopup,
+            onClose = { closePopup(currentPopup) }
+        )
+    }
+
+    // JavaScript alert / confirm / prompt / auth / choice dialogs from GeckoSession.PromptDelegate
     val activePrompt = pendingPrompt
     if (activePrompt != null) {
         GeckoPromptDialog(

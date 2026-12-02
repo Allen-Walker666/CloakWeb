@@ -57,6 +57,7 @@ class ProfileStore(private val context: Context) {
     private val appLockBiometricKey = booleanPreferencesKey("settings_app_lock_biometric")
     private val searchEngineKey = stringPreferencesKey("settings_search_engine")
     private val desktopModeKey = booleanPreferencesKey("settings_desktop_mode")
+    private val openLinksInAppsKey = booleanPreferencesKey("settings_open_links_in_apps")
     private val adBlockKey = booleanPreferencesKey("settings_adblock")
     private val jsEnabledKey = booleanPreferencesKey("settings_js_enabled")
     private val textZoomKey = intPreferencesKey("settings_text_zoom")
@@ -113,6 +114,7 @@ class ProfileStore(private val context: Context) {
             appLockBiometricEnabled = prefs.getSafeBoolean(appLockBiometricKey, true),
             searchEngine = SearchEngine.fromId(prefs.getSafeStringOrNull(searchEngineKey)),
             desktopMode = prefs.getSafeBoolean(desktopModeKey, false),
+            openLinksInApps = prefs.getSafeBoolean(openLinksInAppsKey, true),
             adBlockEnabled = prefs.getSafeBoolean(adBlockKey, true),
             javaScriptEnabled = prefs.getSafeBoolean(jsEnabledKey, true),
             textZoomPercent = prefs.getSafeInt(textZoomKey, 100).coerceIn(75, 160),
@@ -215,6 +217,7 @@ class ProfileStore(private val context: Context) {
                 prefs[appLockBiometricKey] = settings.appLockBiometricEnabled
                 prefs[searchEngineKey] = settings.searchEngine.id
                 prefs[desktopModeKey] = settings.desktopMode
+                prefs[openLinksInAppsKey] = settings.openLinksInApps
                 prefs[adBlockKey] = settings.adBlockEnabled
                 prefs[jsEnabledKey] = settings.javaScriptEnabled
                 prefs[textZoomKey] = settings.textZoomPercent

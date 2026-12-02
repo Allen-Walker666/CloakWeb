@@ -167,6 +167,7 @@ fun SettingsScreen(
     onImportBackupJson: (String) -> Boolean,
     onSearchEngineChange: (SearchEngine) -> Unit,
     onDesktopModeChange: (Boolean) -> Unit,
+    onOpenLinksInAppsChange: (Boolean) -> Unit,
     onAdBlockChange: (Boolean) -> Unit,
     onJavaScriptChange: (Boolean) -> Unit,
     onTextZoomChange: (Int) -> Unit,
@@ -1058,6 +1059,16 @@ fun SettingsScreen(
                     checked = settings.desktopMode,
                     testTag = "switch_setting_desktop_mode",
                     onCheckedChange = onDesktopModeChange
+                )
+            }
+
+            item(key = "setting_open_links_in_apps") {
+                SettingToggleCard(
+                    title = stringResource(R.string.settings_open_links_in_apps_title),
+                    description = stringResource(R.string.settings_open_links_in_apps_desc),
+                    checked = settings.openLinksInApps,
+                    testTag = "switch_setting_open_links_in_apps",
+                    onCheckedChange = onOpenLinksInAppsChange
                 )
             }
 

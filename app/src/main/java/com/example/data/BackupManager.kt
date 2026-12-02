@@ -59,6 +59,7 @@ object BackupManager {
                 put("autoDetectCountryOnLaunch", settings.autoDetectCountryOnLaunch)
                 put("searchEngine", settings.searchEngine.id)
                 put("desktopMode", settings.desktopMode)
+                put("openLinksInApps", settings.openLinksInApps)
                 put("adBlockEnabled", settings.adBlockEnabled)
                 put("javaScriptEnabled", settings.javaScriptEnabled)
                 put("textZoomPercent", settings.textZoomPercent)
@@ -158,6 +159,7 @@ object BackupManager {
                 ),
                 searchEngine = SearchEngine.fromId(sObj.optString("searchEngine", currentSettings.searchEngine.id)),
                 desktopMode = sObj.optBoolean("desktopMode", currentSettings.desktopMode),
+                openLinksInApps = sObj.optBoolean("openLinksInApps", currentSettings.openLinksInApps),
                 adBlockEnabled = sObj.optBoolean("adBlockEnabled", currentSettings.adBlockEnabled),
                 javaScriptEnabled = sObj.optBoolean("javaScriptEnabled", currentSettings.javaScriptEnabled),
                 textZoomPercent = sObj.optInt("textZoomPercent", currentSettings.textZoomPercent).coerceIn(75, 160),

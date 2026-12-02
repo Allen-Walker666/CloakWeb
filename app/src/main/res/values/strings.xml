@@ -424,4 +424,22 @@
     <string name="crash_dialog_copy">Копировать</string>
     <string name="crash_dialog_copied">Лог сбоя скопирован</string>
     <string name="crash_dialog_close">Закрыть</string>
+
+    <!-- App Links, OAuth Popups & Extended Prompts -->
+    <string name="settings_open_links_in_apps_title">Открывать ссылки в приложениях</string>
+    <string name="settings_open_links_in_apps_desc">Передавать ссылки YouTube, Telegram, банков и маркетплейсов в установленные приложения</string>
+    <string name="browser_popup_window_title">Окно авторизации</string>
+    <string name="browser_popup_close_cd">Закрыть окно</string>
+    <string name="browser_popup_back_cd">Назад в окне</string>
+    <string name="browser_auth_prompt_title">Требуется авторизация</string>
+    <string name="browser_auth_username">Логин</string>
+    <string name="browser_auth_password">Пароль</string>
+    <string name="browser_auth_submit">Войти</string>
+    <string name="browser_popup_allow_title">Открыть всплывающее окно?</string>
+    <string name="browser_popup_allow_desc">Сайт запрашивает открытие нового окна (%1$s).</string>
+    <string name="browser_popup_allow_btn">Разрешить</string>
+    <string name="browser_choice_prompt_title">Выберите вариант</string>
+    <string name="browser_before_unload_title">Покинуть страницу?</string>
+    <string name="browser_before_unload_desc">Несохранённые данные на странице могут быть потеряны.</string>
+    <string name="browser_before_unload_leave">Покинуть</string>
 </resources>

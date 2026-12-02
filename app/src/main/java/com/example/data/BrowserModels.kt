@@ -314,6 +314,7 @@ data class BrowserSettings(
     val appLockBiometricEnabled: Boolean = true,
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
     val desktopMode: Boolean = false,
+    val openLinksInApps: Boolean = true,
     val adBlockEnabled: Boolean = true,
     val javaScriptEnabled: Boolean = true,
     val textZoomPercent: Int = 100,

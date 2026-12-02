@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.net.Uri
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -30,13 +31,56 @@ object GeckoEngineManager {
     private const val EXTRACTOR_EXTENSION_ID = "cloakweb-extractor@cloakweb.local"
     private const val EXTRACTOR_NATIVE_APP = "cloakweb_extractor"
 
+    private val GOOGLE_AUTH_HOSTS = setOf(
+        "accounts.google.com",
+        "googleusercontent.com",
+        "accounts.youtube.com"
+    )
+
+    private const val CLEAN_CHROME_MOBILE_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+    private const val CLEAN_CHROME_DESKTOP_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+
     @Volatile
     private var runtime: GeckoRuntime? = null
 
     @Volatile
     private var extractorExtension: WebExtension? = null
 
+    @Volatile
+    private var activityDelegate: GeckoRuntime.ActivityDelegate? = null
+
+    @Volatile
+    private var googleAuthCookieBypassActive: Boolean = false
+
     private var lastConfigSignature: String = ""
+
+    fun isGoogleAuthUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val host = runCatching { Uri.parse(url).host?.lowercase() }.getOrNull() ?: return false
+        return GOOGLE_AUTH_HOSTS.any { allowed ->
+            host == allowed || host.endsWith(".$allowed")
+        }
+    }
+
+    @Synchronized
+    fun setActivityDelegate(delegate: GeckoRuntime.ActivityDelegate?) {
+        activityDelegate = delegate
+        runCatching {
+            runtime?.activityDelegate = delegate
+        }
+    }
+
+    fun setGoogleAuthCookieBypass(
+        active: Boolean,
+        settings: BrowserSettings,
+        activeProfile: DeviceProfile?
+    ) {
+        if (googleAuthCookieBypassActive == active) return
+        googleAuthCookieBypassActive = active
+        syncRuntimeSettings(settings, activeProfile)
+    }
 
     private val attachedSessions = Collections.synchronizedSet(
         Collections.newSetFromMap(WeakHashMap<GeckoSession, Boolean>())
@@ -93,6 +137,9 @@ object GeckoEngineManager {
         }
 
         val created = GeckoRuntime.create(appContext, runtimeSettingsBuilder.build())
+        activityDelegate?.let { delegate ->
+            runCatching { created.activityDelegate = delegate }
+        }
         runtime = created
         lastConfigSignature = buildRuntimeSignature(settings, activeProfile)
         installBuiltInTextExtractor(created)
@@ -216,16 +263,22 @@ object GeckoEngineManager {
         runCatching {
             val rtSettings = rt.settings
             rtSettings.preferredColorScheme = resolveColorScheme(settings)
-            rtSettings.javaScriptEnabled = settings.javaScriptEnabled
+            rtSettings.javaScriptEnabled = settings.javaScriptEnabled || googleAuthCookieBypassActive
             rtSettings.fontSizeFactor = settings.textZoomPercent / 100f
             rtSettings.contentBlocking.setAntiTracking(
-                if (settings.adBlockEnabled) {
+                if (settings.adBlockEnabled && !googleAuthCookieBypassActive) {
                     ContentBlocking.AntiTracking.DEFAULT
                 } else {
                     ContentBlocking.AntiTracking.NONE
                 }
             )
-            rtSettings.contentBlocking.setCookieBehavior(resolveCookieBehavior(settings))
+            rtSettings.contentBlocking.setCookieBehavior(
+                if (googleAuthCookieBypassActive) {
+                    ContentBlocking.CookieBehavior.ACCEPT_ALL
+                } else {
+                    resolveCookieBehavior(settings)
+                }
+            )
             activeProfile?.locale?.language?.takeIf { it.isNotBlank() }?.let { lang ->
                 rtSettings.locales = arrayOf(lang)
             }
@@ -316,6 +369,99 @@ object GeckoEngineManager {
         }
     }
 
+    /**
+     * Dynamically toggles a clean Chrome User-Agent & relaxed tracking protection when navigating
+     * to whitelisted Google Auth domains (accounts.google.com, googleusercontent.com), and restores
+     * the active profile's normal settings when navigating away.
+     */
+    fun applySessionAuthPolicy(
+        session: GeckoSession,
+        url: String?,
+        profile: DeviceProfile,
+        isDesktopMode: Boolean,
+        settings: BrowserSettings
+    ): Boolean {
+        val isAuth = isGoogleAuthUrl(url)
+        if (!isAuth) {
+            updateMutableSessionSettings(session, profile, isDesktopMode, settings)
+            return false
+        }
+        val effectiveDesktop = DeepMaskingScriptBuilder.isEffectiveDesktop(profile, isDesktopMode)
+        runCatching {
+            session.settings.apply {
+                userAgentMode = if (effectiveDesktop) {
+                    GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                } else {
+                    GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+                }
+                viewportMode = if (effectiveDesktop) {
+                    GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                } else {
+                    GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+                }
+                userAgentOverride = if (effectiveDesktop) {
+                    CLEAN_CHROME_DESKTOP_UA
+                } else {
+                    CLEAN_CHROME_MOBILE_UA
+                }
+                useTrackingProtection = false
+                allowJavascript = true
+            }
+        }
+        return true
+    }
+
+    /**
+     * Creates an unopened child [GeckoSession] for `window.open` / OAuth popups in the exact
+     * same profile container ([GeckoSessionSettings.Builder.contextId]) so cookies and
+     * `window.opener` stay intact. GeckoView opens the returned session automatically inside
+     * `NavigationDelegate.onNewSession`.
+     */
+    fun createChildPopupSession(
+        profile: DeviceProfile,
+        isDesktopMode: Boolean,
+        isIncognito: Boolean,
+        settings: BrowserSettings,
+        initialUrl: String?
+    ): GeckoSession {
+        val isAuth = isGoogleAuthUrl(initialUrl)
+        val effectiveDesktop = DeepMaskingScriptBuilder.isEffectiveDesktop(profile, isDesktopMode)
+        val uaOverride = if (isAuth) {
+            if (effectiveDesktop) CLEAN_CHROME_DESKTOP_UA else CLEAN_CHROME_MOBILE_UA
+        } else if (profile.layers.navigatorAndLocale || effectiveDesktop != profile.isDesktop) {
+            DeepMaskingScriptBuilder.effectiveUserAgent(profile, effectiveDesktop)
+        } else {
+            null
+        }
+
+        val builder = GeckoSessionSettings.Builder()
+            .usePrivateMode(isIncognito)
+            .userAgentMode(
+                if (effectiveDesktop) {
+                    GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                } else {
+                    GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+                }
+            )
+            .viewportMode(
+                if (effectiveDesktop) {
+                    GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                } else {
+                    GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+                }
+            )
+            .useTrackingProtection(!isAuth && settings.adBlockEnabled)
+            .allowJavascript(isAuth || settings.javaScriptEnabled)
+
+        if (!isIncognito) {
+            builder.contextId(profile.id)
+        }
+        if (!uaOverride.isNullOrBlank()) {
+            builder.userAgentOverride(uaOverride)
+        }
+        return GeckoSession(builder.build())
+    }
+
     fun clearAllBrowsingData() {
         runCatching {
             runtime?.storageController?.clearData(StorageController.ClearFlags.ALL)
@@ -375,6 +521,7 @@ object GeckoEngineManager {
         settings.blockThirdPartyCookies,
         settings.javaScriptEnabled,
         settings.textZoomPercent,
+        googleAuthCookieBypassActive,
         activeProfile?.locale?.language.orEmpty()
     ).joinToString("|")
 
