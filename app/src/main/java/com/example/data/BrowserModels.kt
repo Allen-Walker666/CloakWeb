@@ -1,12 +1,8 @@
 package com.example.data
 
 import android.net.Uri
-import androidx.webkit.ProxyConfig
-import androidx.webkit.ProxyController
-import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.util.UUID
-import java.util.concurrent.Executor
 
 enum class AppThemeMode(val id: String) {
     DARK_EMERALD("dark_emerald"),
@@ -65,6 +61,17 @@ enum class SearchEngine(
     }
 }
 
+enum class AiProvider(val id: String) {
+    POLLINATIONS_FREE("pollinations_free"),
+    GEMINI("gemini"),
+    OPENAI_COMPATIBLE("openai_compatible");
+
+    companion object {
+        fun fromId(id: String?): AiProvider =
+            entries.firstOrNull { it.id == id } ?: POLLINATIONS_FREE
+    }
+}
+
 enum class AiModelOption(
     val id: String,
     val displayName: String
@@ -74,6 +81,8 @@ enum class AiModelOption(
 
     companion object {
         const val DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com"
+        const val DEFAULT_OPENAI_BASE_URL = "https://api.groq.com/openai/v1"
+        const val DEFAULT_OPENAI_MODEL = "llama-3.3-70b-versatile"
 
         fun fromId(id: String?): AiModelOption =
             entries.firstOrNull { it.id == id } ?: GEMINI_3_5_FLASH_LITE
@@ -82,15 +91,129 @@ enum class AiModelOption(
 
 enum class StartPageWallpaper(val id: String) {
     CLEAN("clean"),
+    AMOLED_BLACK("amoled_black"),
     COSMOS("cosmos"),
     AURORA("aurora"),
     SUNSET("sunset"),
     GRAPHITE("graphite"),
+    BING_DAILY("bing_daily"),
+    PICSUM_RANDOM("picsum_random"),
     CUSTOM("custom");
 
     companion object {
         fun fromId(id: String?): StartPageWallpaper =
             entries.firstOrNull { it.id == id } ?: COSMOS
+    }
+}
+
+enum class StartWidgetType(val id: String) {
+    CLOCK("clock"),
+    WEATHER("weather"),
+    BOOKMARKS("bookmarks"),
+    NEWS("news");
+
+    companion object {
+        fun fromId(id: String?): StartWidgetType? =
+            entries.firstOrNull { it.id == id }
+    }
+}
+
+data class StartWidgetItemConfig(
+    val type: StartWidgetType,
+    val enabled: Boolean = true
+)
+
+data class StartWidgetsConfig(
+    val items: List<StartWidgetItemConfig> = defaultItems(),
+    val weatherCity: String = "",
+    val newsRssUrl: String = DEFAULT_NEWS_RSS_URL
+) {
+    fun normalized(): StartWidgetsConfig {
+        val seen = linkedSetOf<StartWidgetType>()
+        val valid = mutableListOf<StartWidgetItemConfig>()
+        items.forEach { item ->
+            if (seen.add(item.type)) {
+                valid.add(item)
+            }
+        }
+        StartWidgetType.entries.forEach { type ->
+            if (seen.add(type)) {
+                valid.add(StartWidgetItemConfig(type = type, enabled = true))
+            }
+        }
+        return copy(
+            items = valid,
+            newsRssUrl = newsRssUrl.trim().ifBlank { DEFAULT_NEWS_RSS_URL }
+        )
+    }
+
+    fun isEnabled(type: StartWidgetType): Boolean =
+        normalized().items.firstOrNull { it.type == type }?.enabled ?: true
+
+    fun withToggle(type: StartWidgetType, enabled: Boolean): StartWidgetsConfig {
+        val norm = normalized()
+        return norm.copy(
+            items = norm.items.map { if (it.type == type) it.copy(enabled = enabled) else it }
+        )
+    }
+
+    fun move(type: StartWidgetType, delta: Int): StartWidgetsConfig {
+        val norm = normalized()
+        val list = norm.items.toMutableList()
+        val index = list.indexOfFirst { it.type == type }
+        if (index == -1) return norm
+        val target = (index + delta).coerceIn(0, list.lastIndex)
+        if (target == index) return norm
+        val item = list.removeAt(index)
+        list.add(target, item)
+        return norm.copy(items = list)
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        val arr = org.json.JSONArray()
+        normalized().items.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("type", item.type.id)
+                    put("enabled", item.enabled)
+                }
+            )
+        }
+        put("items", arr)
+        put("weatherCity", weatherCity)
+        put("newsRssUrl", newsRssUrl)
+    }
+
+    companion object {
+        const val DEFAULT_NEWS_RSS_URL = "https://news.google.com/rss?hl=ru&gl=RU&ceid=RU:ru"
+
+        fun defaultItems(): List<StartWidgetItemConfig> = listOf(
+            StartWidgetItemConfig(StartWidgetType.CLOCK, enabled = true),
+            StartWidgetItemConfig(StartWidgetType.WEATHER, enabled = true),
+            StartWidgetItemConfig(StartWidgetType.BOOKMARKS, enabled = true),
+            StartWidgetItemConfig(StartWidgetType.NEWS, enabled = true)
+        )
+
+        fun fromJson(obj: JSONObject?): StartWidgetsConfig {
+            if (obj == null) return StartWidgetsConfig()
+            val arr = obj.optJSONArray("items")
+            val parsedItems = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val itemObj = arr.optJSONObject(i) ?: continue
+                        val type = StartWidgetType.fromId(itemObj.optString("type")) ?: continue
+                        add(StartWidgetItemConfig(type, itemObj.optBoolean("enabled", true)))
+                    }
+                }
+            }
+            return StartWidgetsConfig(
+                items = if (parsedItems.isEmpty()) defaultItems() else parsedItems,
+                weatherCity = obj.optString("weatherCity", "").trim(),
+                newsRssUrl = obj.optString("newsRssUrl", DEFAULT_NEWS_RSS_URL)
+                    .trim()
+                    .ifBlank { DEFAULT_NEWS_RSS_URL }
+            ).normalized()
+        }
     }
 }
 
@@ -171,8 +294,14 @@ data class BrowserSettings(
     val uiScale: UiScaleMode = UiScaleMode.STANDARD,
     val startPageWallpaper: StartPageWallpaper = StartPageWallpaper.COSMOS,
     val customWallpaperPath: String = "",
-    val wallpaperDimAlpha: Float = 0.45f,
+    val wallpaperImageUrl: String = "",
+    val bingAutoUpdateDaily: Boolean = true,
+    val bingLastUpdatedDay: String = "",
+    val wallpaperDimAlpha: Float = 0.40f,
+    val cardGlassAlpha: Float = 0.60f,
+    val cardGlassBlur: Float = 0.35f,
     val showStartClockWidget: Boolean = true,
+    val startWidgets: StartWidgetsConfig = StartWidgetsConfig(),
     val addressBarAtBottom: Boolean = false,
     val hideBottomNavOnWebPages: Boolean = true,
     val toolbarButtons: ToolbarButtonConfig = ToolbarButtonConfig(),
@@ -192,9 +321,13 @@ data class BrowserSettings(
     val blockThirdPartyCookies: Boolean = true,
     val defaultWebRtcProtection: Boolean = true,
     val aiEnabled: Boolean = true,
+    val aiProvider: AiProvider = AiProvider.POLLINATIONS_FREE,
     val geminiApiKey: String = "",
     val aiModel: String = AiModelOption.GEMINI_3_5_FLASH_LITE.id,
-    val aiBaseUrl: String = AiModelOption.DEFAULT_BASE_URL
+    val aiBaseUrl: String = AiModelOption.DEFAULT_BASE_URL,
+    val openAiBaseUrl: String = AiModelOption.DEFAULT_OPENAI_BASE_URL,
+    val openAiApiKey: String = "",
+    val openAiModel: String = AiModelOption.DEFAULT_OPENAI_MODEL
 )
 
 data class BrowserTab(
@@ -318,8 +451,7 @@ object AdBlockFilter {
 object ProxyHelper {
     private val hostPortRegex = Regex("^[A-Za-z0-9.-]+:\\d{1,5}$")
 
-    fun isSupported(): Boolean =
-        WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+    fun isSupported(): Boolean = false
 
     fun validateHostPort(raw: String): String? {
         val trimmed = raw.trim()
@@ -336,21 +468,8 @@ object ProxyHelper {
         return "$host:$port"
     }
 
-    fun applyProfileProxy(proxyAddress: String, executor: Executor = Executor { it.run() }): Boolean {
-        if (!isSupported()) return false
-        return runCatching {
-            val controller = ProxyController.getInstance()
-            val cleaned = validateHostPort(proxyAddress)
-            if (cleaned.isNullOrEmpty()) {
-                controller.clearProxyOverride(executor) {}
-            } else {
-                val config = ProxyConfig.Builder()
-                    .addProxyRule("http://$cleaned")
-                    .addBypassRule("<local>")
-                    .build()
-                controller.setProxyOverride(config, executor) {}
-            }
-            true
-        }.getOrDefault(false)
+    fun applyProfileProxy(proxyAddress: String): Boolean {
+        // GeckoView routes traffic through the active device VPN/system network stack.
+        return false
     }
 }

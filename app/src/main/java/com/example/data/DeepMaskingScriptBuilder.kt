@@ -5,28 +5,45 @@ import org.json.JSONObject
 object DeepMaskingScriptBuilder {
 
     fun isEffectiveDesktop(profile: DeviceProfile, desktopMode: Boolean): Boolean =
-        profile.isDesktop || desktopMode
+        desktopMode
 
     fun effectiveUserAgent(profile: DeviceProfile, desktopMode: Boolean): String {
-        if (profile.isDesktop) return profile.userAgent
-        if (!desktopMode) return profile.userAgent
-
-        return when {
-            profile.osFamily == OsFamily.IOS || profile.osFamily == OsFamily.IPADOS -> {
-                if (profile.browserFamily == BrowserFamily.SAFARI) {
-                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
-                } else {
-                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Safari/537.36"
+        if (desktopMode) {
+            if (profile.isDesktop) return profile.userAgent
+            return when {
+                profile.osFamily == OsFamily.IOS || profile.osFamily == OsFamily.IPADOS -> {
+                    if (profile.browserFamily == BrowserFamily.SAFARI) {
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
+                    } else {
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Safari/537.36"
+                    }
+                }
+                profile.browserFamily == BrowserFamily.FIREFOX -> {
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) Gecko/20100101 Firefox/135.0"
+                }
+                profile.browserFamily == BrowserFamily.EDGE -> {
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Safari/537.36 Edg/133.0.3065.82"
+                }
+                else -> {
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Safari/537.36"
                 }
             }
+        }
+
+        // Mobile mode (desktopMode == false)
+        if (!profile.isDesktop) return profile.userAgent
+        return when {
+            profile.osFamily == OsFamily.MACOS || profile.browserFamily == BrowserFamily.SAFARI -> {
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1"
+            }
             profile.browserFamily == BrowserFamily.FIREFOX -> {
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) Gecko/20100101 Firefox/135.0"
+                "Mozilla/5.0 (Android 15; Mobile; rv:135.0) Gecko/135.0 Firefox/135.0"
             }
             profile.browserFamily == BrowserFamily.EDGE -> {
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Safari/537.36 Edg/133.0.3065.82"
+                "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Mobile Safari/537.36 EdgA/133.0.3065.82"
             }
             else -> {
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Safari/537.36"
+                "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Mobile Safari/537.36"
             }
         }
     }
@@ -38,55 +55,64 @@ object DeepMaskingScriptBuilder {
      */
     fun buildInjectionScript(profile: DeviceProfile, desktopMode: Boolean = false): String {
         val effectiveDesktop = isEffectiveDesktop(profile, desktopMode)
-        val forcedDesktopOverride = !profile.isDesktop && desktopMode
-        val isAppleOverride = forcedDesktopOverride &&
+        val forcedDesktopOverride = !profile.isDesktop && effectiveDesktop
+        val forcedMobileOverride = profile.isDesktop && !effectiveDesktop
+        val isAppleDesktopOverride = forcedDesktopOverride &&
             (profile.osFamily == OsFamily.IOS || profile.osFamily == OsFamily.IPADOS)
+        val isAppleMobileOverride = forcedMobileOverride &&
+            (profile.osFamily == OsFamily.MACOS || profile.browserFamily == BrowserFamily.SAFARI)
 
-        val effectiveUa = effectiveUserAgent(profile, desktopMode)
+        val effectiveUa = effectiveUserAgent(profile, effectiveDesktop)
         val effectivePlatform = when {
-            profile.isDesktop -> profile.platform
-            isAppleOverride -> "MacIntel"
+            isAppleDesktopOverride -> "MacIntel"
             forcedDesktopOverride -> "Win32"
+            isAppleMobileOverride -> "iPhone"
+            forcedMobileOverride -> "Linux armv8l"
             else -> profile.platform
         }
         val effectiveChPlatform = when {
-            profile.isDesktop -> profile.osFamily.clientHintsPlatform
-            isAppleOverride -> "macOS"
+            isAppleDesktopOverride -> "macOS"
             forcedDesktopOverride -> "Windows"
+            isAppleMobileOverride -> "iOS"
+            forcedMobileOverride -> "Android"
             else -> profile.osFamily.clientHintsPlatform
         }
         val effectivePlatformVersion = when {
             effectiveChPlatform == "Windows" -> if (profile.osVersion == "10") "10.0.0" else "15.0.0"
             effectiveChPlatform == "macOS" -> "${profile.osVersion.ifBlank { "15.2" }}.0"
             effectiveChPlatform == "Linux" -> "6.8.0"
+            effectiveChPlatform == "iOS" -> "18.2.0"
             else -> "${profile.osVersion.ifBlank { "14" }}.0.0"
         }
         val effectiveArch = when {
-            profile.isDesktop -> profile.architecture
-            isAppleOverride -> "arm"
+            isAppleDesktopOverride -> "arm"
             forcedDesktopOverride -> "x86"
+            forcedMobileOverride -> "arm"
             else -> profile.architecture
         }
-        val effectiveTouchPoints = if (effectiveDesktop) 0 else profile.maxTouchPoints
+        val effectiveTouchPoints = if (effectiveDesktop) 0 else profile.maxTouchPoints.coerceAtLeast(5)
         val effectiveSupportsCh = when {
             profile.browserFamily == BrowserFamily.SAFARI -> false
             profile.browserFamily == BrowserFamily.FIREFOX -> false
+            isAppleMobileOverride -> false
             !forcedDesktopOverride && (profile.osFamily == OsFamily.IOS || profile.osFamily == OsFamily.IPADOS) -> false
             else -> true
         }
         val effectiveScreen = when {
-            profile.isDesktop -> profile.screen
-            isAppleOverride -> ScreenSpec(1440, 900, 2.0)
+            isAppleDesktopOverride -> ScreenSpec(1440, 900, 2.0)
             forcedDesktopOverride -> ScreenSpec(1920, 1080, 1.0)
+            isAppleMobileOverride -> ScreenSpec(393, 852, 3.0)
+            forcedMobileOverride -> ScreenSpec(412, 915, 2.625)
             else -> profile.screen
         }
         val effectiveWebGl = when {
-            profile.isDesktop -> profile.webgl
-            isAppleOverride -> WebGlSpec("Apple Inc.", "Apple M2")
+            isAppleDesktopOverride -> WebGlSpec("Apple Inc.", "Apple M2")
             forcedDesktopOverride -> WebGlSpec(
                 "Google Inc. (NVIDIA)",
                 "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)"
             )
+            isAppleMobileOverride -> WebGlSpec("Apple Inc.", "Apple GPU")
+            forcedMobileOverride -> WebGlSpec("Qualcomm", "Adreno (TM) 750")
             else -> profile.webgl
         }
         val effectiveViewportWidth = when {
@@ -273,18 +299,18 @@ object DeepMaskingScriptBuilder {
                         // 3. Экран, DPR и десктопный viewport / CSS media
                         if (layers.screenAndDpr !== false) {
                             try {
-                                const availH = isDesktop ? Math.max(600, profile.screen.height - 40) : profile.screen.height;
-                                define(screen, 'width', profile.screen.width);
-                                define(screen, 'height', profile.screen.height);
-                                define(screen, 'availWidth', profile.screen.width);
-                                define(screen, 'availHeight', availH);
                                 define(screen, 'colorDepth', 24);
                                 define(screen, 'pixelDepth', 24);
-                                define(window, 'devicePixelRatio', profile.screen.dpr);
 
                                 if (isDesktop) {
+                                    const availH = Math.max(600, profile.screen.height - 40);
                                     const targetInnerW = profile.viewportWidth || 1280;
                                     const targetInnerH = profile.viewportHeight || 800;
+                                    define(screen, 'width', profile.screen.width);
+                                    define(screen, 'height', profile.screen.height);
+                                    define(screen, 'availWidth', profile.screen.width);
+                                    define(screen, 'availHeight', availH);
+                                    define(window, 'devicePixelRatio', profile.screen.dpr);
                                     define(window, 'outerWidth', profile.screen.width);
                                     define(window, 'outerHeight', availH);
                                     define(window, 'innerWidth', targetInnerW);
@@ -326,7 +352,7 @@ object DeepMaskingScriptBuilder {
                                         });
                                     }
 
-                                    // Enforce a 1280px desktop layout viewport so CSS @media switches to desktop UI
+                                    // Enforce a 1280px desktop layout viewport so CSS @media switches to full desktop header without burger menu
                                     const enforceDesktopViewport = () => {
                                         try {
                                             const head = document.head || document.documentElement;
@@ -345,6 +371,23 @@ object DeepMaskingScriptBuilder {
                                     } else {
                                         enforceDesktopViewport();
                                     }
+                                    window.addEventListener('load', enforceDesktopViewport, { once: true });
+                                    setTimeout(enforceDesktopViewport, 200);
+                                } else {
+                                    // Mobile mode: keep window.innerWidth, document.documentElement.clientWidth,
+                                    // and window.matchMedia strictly equal to the real WebView viewport so CSS @media
+                                    // and JS burger-menu (☰) handlers never conflict.
+                                    const realW = (typeof window.innerWidth === 'number' && window.innerWidth > 0)
+                                        ? Math.round(window.innerWidth)
+                                        : profile.screen.width;
+                                    const realH = (typeof window.innerHeight === 'number' && window.innerHeight > 0)
+                                        ? Math.round(window.innerHeight)
+                                        : profile.screen.height;
+                                    define(screen, 'width', realW);
+                                    define(screen, 'height', realH);
+                                    define(screen, 'availWidth', realW);
+                                    define(screen, 'availHeight', realH);
+                                    define(window, 'devicePixelRatio', profile.screen.dpr);
                                 }
                             } catch (e) {}
                         }

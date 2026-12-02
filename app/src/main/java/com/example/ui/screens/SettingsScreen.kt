@@ -33,15 +33,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.DataObject
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -49,9 +52,11 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Newspaper
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
@@ -64,6 +69,7 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -102,6 +108,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AiModelOption
+import com.example.data.AiProvider
 import com.example.data.AppAccentColor
 import com.example.data.AppThemeMode
 import com.example.data.BrowserSettings
@@ -109,6 +116,8 @@ import com.example.data.DeepMaskingScriptBuilder
 import com.example.data.DeviceProfile
 import com.example.data.SearchEngine
 import com.example.data.StartPageWallpaper
+import com.example.data.StartWidgetType
+import com.example.data.StartWidgetsConfig
 import com.example.data.ToolbarButtonType
 import com.example.data.UiScaleMode
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -132,11 +141,11 @@ fun SettingsScreen(
     onThemeModeChange: (AppThemeMode) -> Unit,
     onAccentColorChange: (AppAccentColor) -> Unit,
     onUiScaleChange: (UiScaleMode) -> Unit,
-    onWallpaperChange: (StartPageWallpaper) -> Unit,
-    onPickCustomWallpaper: () -> Unit,
-    onClearCustomWallpaper: () -> Unit,
-    onWallpaperDimChange: (Float) -> Unit,
-    onShowStartClockChange: (Boolean) -> Unit,
+    onOpenWallpaperGallery: () -> Unit,
+    onToggleStartWidget: (StartWidgetType, Boolean) -> Unit,
+    onMoveStartWidget: (StartWidgetType, Int) -> Unit,
+    onWeatherCityChange: (String) -> Unit,
+    onNewsRssUrlChange: (String) -> Boolean,
     onAddressBarBottomChange: (Boolean) -> Unit,
     onHideBottomNavOnWebChange: (Boolean) -> Unit,
     onToggleToolbarButton: (ToolbarButtonType, Boolean) -> Unit,
@@ -148,9 +157,13 @@ fun SettingsScreen(
     onDisableAppLock: () -> Unit,
     onBiometricLockChange: (Boolean) -> Unit,
     onAiEnabledChange: (Boolean) -> Unit,
+    onAiProviderChange: (AiProvider) -> Unit,
     onGeminiApiKeyChange: (String) -> Unit,
     onAiModelChange: (String) -> Unit,
     onAiBaseUrlChange: (String) -> Boolean,
+    onOpenAiBaseUrlChange: (String) -> Boolean,
+    onOpenAiApiKeyChange: (String) -> Unit,
+    onOpenAiModelChange: (String) -> Unit,
     onBuildBackupJson: () -> String,
     onImportBackupJson: (String) -> Boolean,
     onSearchEngineChange: (SearchEngine) -> Unit,
@@ -181,6 +194,8 @@ fun SettingsScreen(
     val backupImportErrorMsg = stringResource(R.string.settings_backup_import_error)
     val aiBaseUrlInvalidMsg = stringResource(R.string.settings_ai_base_url_invalid)
     val aiSavedMsg = stringResource(R.string.settings_ai_base_url_saved)
+    val rssInvalidMsg = stringResource(R.string.settings_news_rss_invalid)
+    val widgetsSavedMsg = stringResource(R.string.settings_news_rss_saved)
 
     val isDark = isCloakDarkTheme(settings.themeMode)
     val biometricSupported = remember(context) { isBiometricAvailable(context) }
@@ -190,11 +205,23 @@ fun SettingsScreen(
     var showPinSetupDialog by remember { mutableStateOf(false) }
     var isChangingExistingPin by remember { mutableStateOf(false) }
 
-    // Local draft fields for Gemini API key and Custom Base URL
+    // Local draft fields for Gemini & OpenAI-compatible AI settings
     var apiKeyDraft by remember { mutableStateOf(settings.geminiApiKey) }
     var apiKeyVisible by remember { mutableStateOf(false) }
     var baseUrlDraft by remember { mutableStateOf(settings.aiBaseUrl) }
     var baseUrlError by remember { mutableStateOf<String?>(null) }
+
+    var openAiBaseUrlDraft by remember { mutableStateOf(settings.openAiBaseUrl) }
+    var openAiBaseUrlError by remember { mutableStateOf<String?>(null) }
+    var openAiKeyDraft by remember { mutableStateOf(settings.openAiApiKey) }
+    var openAiKeyVisible by remember { mutableStateOf(false) }
+    var openAiModelDraft by remember { mutableStateOf(settings.openAiModel) }
+
+    // Local draft fields for Start Page Widgets (Weather City & News RSS)
+    val normalizedWidgets = remember(settings.startWidgets) { settings.startWidgets.normalized() }
+    var weatherCityDraft by remember { mutableStateOf(normalizedWidgets.weatherCity) }
+    var newsRssDraft by remember { mutableStateOf(normalizedWidgets.newsRssUrl) }
+    var newsRssError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(settings.geminiApiKey) {
         if (apiKeyDraft != settings.geminiApiKey) {
@@ -204,6 +231,31 @@ fun SettingsScreen(
     LaunchedEffect(settings.aiBaseUrl) {
         if (baseUrlDraft != settings.aiBaseUrl) {
             baseUrlDraft = settings.aiBaseUrl
+        }
+    }
+    LaunchedEffect(settings.openAiBaseUrl) {
+        if (openAiBaseUrlDraft != settings.openAiBaseUrl) {
+            openAiBaseUrlDraft = settings.openAiBaseUrl
+        }
+    }
+    LaunchedEffect(settings.openAiApiKey) {
+        if (openAiKeyDraft != settings.openAiApiKey) {
+            openAiKeyDraft = settings.openAiApiKey
+        }
+    }
+    LaunchedEffect(settings.openAiModel) {
+        if (openAiModelDraft != settings.openAiModel) {
+            openAiModelDraft = settings.openAiModel
+        }
+    }
+    LaunchedEffect(normalizedWidgets.weatherCity) {
+        if (weatherCityDraft != normalizedWidgets.weatherCity) {
+            weatherCityDraft = normalizedWidgets.weatherCity
+        }
+    }
+    LaunchedEffect(normalizedWidgets.newsRssUrl) {
+        if (newsRssDraft != normalizedWidgets.newsRssUrl) {
+            newsRssDraft = normalizedWidgets.newsRssUrl
         }
     }
 
@@ -473,7 +525,18 @@ fun SettingsScreen(
                 }
             }
 
-            item(key = "setting_start_wallpaper") {
+            item(key = "setting_wallpaper_gallery_entry") {
+                val wallpaperLabelRes = when (settings.startPageWallpaper) {
+                    StartPageWallpaper.CLEAN -> R.string.settings_wallpaper_clean
+                    StartPageWallpaper.AMOLED_BLACK -> R.string.settings_wallpaper_amoled
+                    StartPageWallpaper.COSMOS -> R.string.settings_wallpaper_cosmos
+                    StartPageWallpaper.AURORA -> R.string.settings_wallpaper_aurora
+                    StartPageWallpaper.SUNSET -> R.string.settings_wallpaper_sunset
+                    StartPageWallpaper.GRAPHITE -> R.string.settings_wallpaper_graphite
+                    StartPageWallpaper.BING_DAILY -> R.string.settings_wallpaper_bing
+                    StartPageWallpaper.PICSUM_RANDOM -> R.string.settings_wallpaper_picsum
+                    StartPageWallpaper.CUSTOM -> R.string.settings_wallpaper_custom
+                }
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -487,170 +550,297 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(MaterialTheme.shapes.small)
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outlineVariant,
+                                        MaterialTheme.shapes.small
+                                    )
+                            ) {
+                                StartPageBackdrop(
+                                    wallpaper = settings.startPageWallpaper,
+                                    customWallpaperPath = settings.customWallpaperPath,
+                                    wallpaperImageUrl = settings.wallpaperImageUrl,
+                                    dimAlpha = settings.wallpaperDimAlpha,
+                                    blurFraction = settings.cardGlassBlur,
+                                    isIncognito = false,
+                                    isDarkTheme = isDark
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Wallpaper,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.wallpaper_gallery_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Text(
+                                    text = stringResource(wallpaperLabelRes),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Затемнение ${(settings.wallpaperDimAlpha * 100).roundToInt()}% • Стекло ${(settings.cardGlassAlpha * 100).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        FilledTonalButton(
+                            onClick = onOpenWallpaperGallery,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_open_wallpaper_gallery_button"),
+                            contentPadding = PaddingValues(horizontal = 14.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Wallpaper,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp)
                             )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = stringResource(R.string.settings_wallpaper_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
+                                text = stringResource(R.string.settings_wallpaper_open_gallery),
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                        }
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            val options = buildList {
-                                add(StartPageWallpaper.CLEAN)
-                                add(StartPageWallpaper.COSMOS)
-                                add(StartPageWallpaper.AURORA)
-                                add(StartPageWallpaper.SUNSET)
-                                add(StartPageWallpaper.GRAPHITE)
-                                if (settings.customWallpaperPath.isNotBlank()) {
-                                    add(StartPageWallpaper.CUSTOM)
-                                }
-                            }
-                            options.forEach { wp ->
-                                val labelRes = when (wp) {
-                                    StartPageWallpaper.CLEAN -> R.string.settings_wallpaper_clean
-                                    StartPageWallpaper.COSMOS -> R.string.settings_wallpaper_cosmos
-                                    StartPageWallpaper.AURORA -> R.string.settings_wallpaper_aurora
-                                    StartPageWallpaper.SUNSET -> R.string.settings_wallpaper_sunset
-                                    StartPageWallpaper.GRAPHITE -> R.string.settings_wallpaper_graphite
-                                    StartPageWallpaper.CUSTOM -> R.string.settings_wallpaper_custom
-                                }
-                                FilterChip(
-                                    selected = settings.startPageWallpaper == wp,
-                                    onClick = { onWallpaperChange(wp) },
-                                    leadingIcon = {
-                                        if (wp == StartPageWallpaper.CUSTOM) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Image,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                        } else {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(14.dp)
-                                                    .clip(CircleShape)
-                                                    .background(wallpaperPreviewBrush(wp, isDark))
-                                                    .border(
-                                                        1.dp,
-                                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
-                                                        CircleShape
-                                                    )
-                                            )
-                                        }
-                                    },
-                                    label = { Text(stringResource(labelRes)) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedLabelColor = MaterialTheme.colorScheme.primary
-                                    ),
-                                    modifier = Modifier.testTag("wallpaper_${wp.id}")
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilledTonalButton(
-                                onClick = onPickCustomWallpaper,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("settings_pick_wallpaper_button"),
-                                contentPadding = PaddingValues(horizontal = 12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Image,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = stringResource(R.string.settings_wallpaper_pick_gallery),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            if (settings.customWallpaperPath.isNotBlank()) {
-                                OutlinedButton(
-                                    onClick = onClearCustomWallpaper,
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .testTag("settings_clear_wallpaper_button"),
-                                    contentPadding = PaddingValues(horizontal = 12.dp),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = stringResource(R.string.settings_wallpaper_remove),
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        AnimatedVisibility(visible = settings.startPageWallpaper != StartPageWallpaper.CLEAN) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.settings_wallpaper_dim_title),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "${(settings.wallpaperDimAlpha * 100).roundToInt()}%",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontFamily = JetBrainsMonoFontFamily
-                                        ),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                Slider(
-                                    value = settings.wallpaperDimAlpha,
-                                    onValueChange = onWallpaperDimChange,
-                                    valueRange = 0f..0.85f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = MaterialTheme.colorScheme.primary,
-                                        activeTrackColor = MaterialTheme.colorScheme.primary
-                                    ),
-                                    modifier = Modifier.testTag("slider_wallpaper_dim")
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
                 }
             }
 
-            item(key = "setting_start_clock") {
-                SettingToggleCard(
-                    title = stringResource(R.string.settings_start_clock_title),
-                    description = stringResource(R.string.settings_start_clock_desc),
-                    checked = settings.showStartClockWidget,
-                    testTag = "switch_setting_start_clock",
-                    onCheckedChange = onShowStartClockChange
-                )
+            item(key = "setting_start_widgets") {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DashboardCustomize,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = stringResource(R.string.settings_widgets_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_widgets_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        val widgetItems = normalizedWidgets.items
+                        widgetItems.forEachIndexed { index, item ->
+                            val labelRes = when (item.type) {
+                                StartWidgetType.CLOCK -> R.string.settings_widget_clock
+                                StartWidgetType.WEATHER -> R.string.settings_widget_weather
+                                StartWidgetType.BOOKMARKS -> R.string.settings_widget_bookmarks
+                                StartWidgetType.NEWS -> R.string.settings_widget_news
+                            }
+                            val widgetIcon = when (item.type) {
+                                StartWidgetType.CLOCK -> Icons.Rounded.AccessTime
+                                StartWidgetType.WEATHER -> Icons.Rounded.WbSunny
+                                StartWidgetType.BOOKMARKS -> Icons.Rounded.Bookmark
+                                StartWidgetType.NEWS -> Icons.Rounded.Newspaper
+                            }
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (item.enabled) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    }
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = widgetIcon,
+                                        contentDescription = null,
+                                        tint = if (item.enabled) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(labelRes),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = { onMoveStartWidget(item.type, -1) },
+                                        enabled = index > 0,
+                                        modifier = Modifier.testTag("widget_up_${item.type.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowUp,
+                                            contentDescription = stringResource(R.string.settings_widget_move_up_cd)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onMoveStartWidget(item.type, 1) },
+                                        enabled = index < widgetItems.lastIndex,
+                                        modifier = Modifier.testTag("widget_down_${item.type.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = stringResource(R.string.settings_widget_move_down_cd)
+                                        )
+                                    }
+                                    Switch(
+                                        checked = item.enabled,
+                                        onCheckedChange = { onToggleStartWidget(item.type, it) },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                            checkedTrackColor = MaterialTheme.colorScheme.primary
+                                        ),
+                                        modifier = Modifier.testTag("switch_widget_${item.type.id}")
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        OutlinedTextField(
+                            value = weatherCityDraft,
+                            onValueChange = { weatherCityDraft = it },
+                            singleLine = true,
+                            label = { Text(stringResource(R.string.settings_weather_city_label)) },
+                            placeholder = { Text(stringResource(R.string.settings_weather_city_placeholder)) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_weather_city_input")
+                        )
+
+                        OutlinedTextField(
+                            value = newsRssDraft,
+                            onValueChange = {
+                                newsRssDraft = it
+                                newsRssError = null
+                            },
+                            singleLine = true,
+                            label = { Text(stringResource(R.string.settings_news_rss_label)) },
+                            placeholder = { Text(stringResource(R.string.settings_news_rss_placeholder)) },
+                            isError = newsRssError != null,
+                            supportingText = newsRssError?.let { msg -> { Text(msg) } },
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_news_rss_input")
+                        )
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val rssPresets = listOf(
+                                stringResource(R.string.settings_news_preset_google) to StartWidgetsConfig.DEFAULT_NEWS_RSS_URL,
+                                stringResource(R.string.settings_news_preset_habr) to "https://habr.com/ru/rss/articles/?fl=ru",
+                                stringResource(R.string.settings_news_preset_lenta) to "https://lenta.ru/rss/news"
+                            )
+                            rssPresets.forEach { (title, url) ->
+                                FilterChip(
+                                    selected = newsRssDraft.trim() == url,
+                                    onClick = {
+                                        newsRssDraft = url
+                                        newsRssError = null
+                                        onNewsRssUrlChange(url)
+                                        onShowMessage(widgetsSavedMsg)
+                                    },
+                                    label = { Text(title) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.primary
+                                    )
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                onWeatherCityChange(weatherCityDraft)
+                                if (onNewsRssUrlChange(newsRssDraft)) {
+                                    newsRssError = null
+                                    onShowMessage(widgetsSavedMsg)
+                                } else {
+                                    newsRssError = rssInvalidMsg
+                                }
+                            },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("settings_widgets_save_button")
+                        ) {
+                            Text(stringResource(R.string.profiles_save))
+                        }
+                    }
+                }
             }
 
             item(key = "setting_bottom_address_bar") {
@@ -1346,43 +1536,9 @@ fun SettingsScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                                OutlinedTextField(
-                                    value = apiKeyDraft,
-                                    onValueChange = {
-                                        apiKeyDraft = it
-                                        onGeminiApiKeyChange(it)
-                                    },
-                                    singleLine = true,
-                                    label = { Text(stringResource(R.string.settings_ai_key_label)) },
-                                    placeholder = { Text(stringResource(R.string.settings_ai_key_placeholder)) },
-                                    visualTransformation = if (apiKeyVisible) {
-                                        VisualTransformation.None
-                                    } else {
-                                        PasswordVisualTransformation()
-                                    },
-                                    trailingIcon = {
-                                        IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
-                                            Icon(
-                                                imageVector = if (apiKeyVisible) {
-                                                    Icons.Rounded.VisibilityOff
-                                                } else {
-                                                    Icons.Rounded.Visibility
-                                                },
-                                                contentDescription = stringResource(R.string.settings_ai_key_toggle_cd)
-                                            )
-                                        }
-                                    },
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = JetBrainsMonoFontFamily
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("settings_ai_api_key_input")
-                                )
-
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
-                                        text = stringResource(R.string.settings_ai_model_title),
+                                        text = stringResource(R.string.settings_ai_provider_title),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
@@ -1390,77 +1546,291 @@ fun SettingsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        AiModelOption.entries.forEach { option ->
+                                        AiProvider.entries.forEach { provider ->
+                                            val labelRes = when (provider) {
+                                                AiProvider.POLLINATIONS_FREE -> R.string.settings_ai_provider_free
+                                                AiProvider.GEMINI -> R.string.settings_ai_provider_gemini
+                                                AiProvider.OPENAI_COMPATIBLE -> R.string.settings_ai_provider_openai
+                                            }
                                             FilterChip(
-                                                selected = settings.aiModel == option.id,
-                                                onClick = { onAiModelChange(option.id) },
-                                                label = {
-                                                    Text(
-                                                        text = option.displayName,
-                                                        style = MaterialTheme.typography.labelMedium.copy(
-                                                            fontFamily = JetBrainsMonoFontFamily
-                                                        )
-                                                    )
-                                                },
+                                                selected = settings.aiProvider == provider,
+                                                onClick = { onAiProviderChange(provider) },
+                                                label = { Text(stringResource(labelRes)) },
                                                 colors = FilterChipDefaults.filterChipColors(
                                                     selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                                                     selectedLabelColor = MaterialTheme.colorScheme.primary
                                                 ),
-                                                modifier = Modifier.testTag("settings_ai_model_${option.id}")
+                                                modifier = Modifier.testTag("settings_ai_provider_${provider.id}")
                                             )
                                         }
                                     }
                                 }
 
-                                OutlinedTextField(
-                                    value = baseUrlDraft,
-                                    onValueChange = {
-                                        baseUrlDraft = it
-                                        baseUrlError = null
-                                    },
-                                    singleLine = true,
-                                    label = { Text(stringResource(R.string.settings_ai_base_url_label)) },
-                                    placeholder = { Text(stringResource(R.string.settings_ai_base_url_placeholder)) },
-                                    isError = baseUrlError != null,
-                                    supportingText = baseUrlError?.let { msg -> { Text(msg) } },
-                                    textStyle = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = JetBrainsMonoFontFamily
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("settings_ai_base_url_input")
-                                )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Button(
-                                        onClick = {
-                                            if (onAiBaseUrlChange(baseUrlDraft)) {
-                                                baseUrlError = null
-                                                onShowMessage(aiSavedMsg)
-                                            } else {
-                                                baseUrlError = aiBaseUrlInvalidMsg
+                                when (settings.aiProvider) {
+                                    AiProvider.POLLINATIONS_FREE -> {
+                                        Surface(
+                                            shape = MaterialTheme.shapes.small,
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                            ),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.AutoAwesome,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.settings_ai_free_badge),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
                                             }
-                                        },
-                                        modifier = Modifier.testTag("settings_ai_save_button")
-                                    ) {
-                                        Text(stringResource(R.string.profiles_save))
+                                        }
                                     }
 
-                                    if (baseUrlDraft.trim().trimEnd('/') != AiModelOption.DEFAULT_BASE_URL) {
-                                        TextButton(
-                                            onClick = {
-                                                baseUrlDraft = AiModelOption.DEFAULT_BASE_URL
-                                                baseUrlError = null
-                                                onAiBaseUrlChange(AiModelOption.DEFAULT_BASE_URL)
-                                                onShowMessage(aiSavedMsg)
+                                    AiProvider.GEMINI -> {
+                                        OutlinedTextField(
+                                            value = apiKeyDraft,
+                                            onValueChange = {
+                                                apiKeyDraft = it
+                                                onGeminiApiKeyChange(it)
                                             },
-                                            modifier = Modifier.testTag("settings_ai_reset_url_button")
+                                            singleLine = true,
+                                            label = { Text(stringResource(R.string.settings_ai_key_label)) },
+                                            placeholder = { Text(stringResource(R.string.settings_ai_key_placeholder)) },
+                                            visualTransformation = if (apiKeyVisible) {
+                                                VisualTransformation.None
+                                            } else {
+                                                PasswordVisualTransformation()
+                                            },
+                                            trailingIcon = {
+                                                IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
+                                                    Icon(
+                                                        imageVector = if (apiKeyVisible) {
+                                                            Icons.Rounded.VisibilityOff
+                                                        } else {
+                                                            Icons.Rounded.Visibility
+                                                        },
+                                                        contentDescription = stringResource(R.string.settings_ai_key_toggle_cd)
+                                                    )
+                                                }
+                                            },
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                fontFamily = JetBrainsMonoFontFamily
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("settings_ai_api_key_input")
+                                        )
+
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(
+                                                text = stringResource(R.string.settings_ai_model_title),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                AiModelOption.entries.forEach { option ->
+                                                    FilterChip(
+                                                        selected = settings.aiModel == option.id,
+                                                        onClick = { onAiModelChange(option.id) },
+                                                        label = {
+                                                            Text(
+                                                                text = option.displayName,
+                                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                                    fontFamily = JetBrainsMonoFontFamily
+                                                                )
+                                                            )
+                                                        },
+                                                        colors = FilterChipDefaults.filterChipColors(
+                                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                            selectedLabelColor = MaterialTheme.colorScheme.primary
+                                                        ),
+                                                        modifier = Modifier.testTag("settings_ai_model_${option.id}")
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        OutlinedTextField(
+                                            value = baseUrlDraft,
+                                            onValueChange = {
+                                                baseUrlDraft = it
+                                                baseUrlError = null
+                                            },
+                                            singleLine = true,
+                                            label = { Text(stringResource(R.string.settings_ai_base_url_label)) },
+                                            placeholder = { Text(stringResource(R.string.settings_ai_base_url_placeholder)) },
+                                            isError = baseUrlError != null,
+                                            supportingText = baseUrlError?.let { msg -> { Text(msg) } },
+                                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = JetBrainsMonoFontFamily
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("settings_ai_base_url_input")
+                                        )
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(stringResource(R.string.settings_ai_reset_url))
+                                            Button(
+                                                onClick = {
+                                                    if (onAiBaseUrlChange(baseUrlDraft)) {
+                                                        baseUrlError = null
+                                                        onShowMessage(aiSavedMsg)
+                                                    } else {
+                                                        baseUrlError = aiBaseUrlInvalidMsg
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("settings_ai_save_button")
+                                            ) {
+                                                Text(stringResource(R.string.profiles_save))
+                                            }
+
+                                            if (baseUrlDraft.trim().trimEnd('/') != AiModelOption.DEFAULT_BASE_URL) {
+                                                TextButton(
+                                                    onClick = {
+                                                        baseUrlDraft = AiModelOption.DEFAULT_BASE_URL
+                                                        baseUrlError = null
+                                                        onAiBaseUrlChange(AiModelOption.DEFAULT_BASE_URL)
+                                                        onShowMessage(aiSavedMsg)
+                                                    },
+                                                    modifier = Modifier.testTag("settings_ai_reset_url_button")
+                                                ) {
+                                                    Text(stringResource(R.string.settings_ai_reset_url))
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    AiProvider.OPENAI_COMPATIBLE -> {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            val openAiPresets = listOf(
+                                                Triple("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+                                                Triple("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini")
+                                            )
+                                            openAiPresets.forEach { (name, url, model) ->
+                                                FilterChip(
+                                                    selected = openAiBaseUrlDraft.trim().trimEnd('/') == url,
+                                                    onClick = {
+                                                        openAiBaseUrlDraft = url
+                                                        openAiModelDraft = model
+                                                        openAiBaseUrlError = null
+                                                    },
+                                                    label = { Text(name) },
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                        selectedLabelColor = MaterialTheme.colorScheme.primary
+                                                    )
+                                                )
+                                            }
+                                        }
+
+                                        OutlinedTextField(
+                                            value = openAiBaseUrlDraft,
+                                            onValueChange = {
+                                                openAiBaseUrlDraft = it
+                                                openAiBaseUrlError = null
+                                            },
+                                            singleLine = true,
+                                            label = { Text(stringResource(R.string.settings_ai_openai_base_url_label)) },
+                                            placeholder = { Text(stringResource(R.string.settings_ai_openai_base_url_placeholder)) },
+                                            isError = openAiBaseUrlError != null,
+                                            supportingText = openAiBaseUrlError?.let { msg -> { Text(msg) } },
+                                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = JetBrainsMonoFontFamily
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("settings_openai_base_url_input")
+                                        )
+
+                                        OutlinedTextField(
+                                            value = openAiKeyDraft,
+                                            onValueChange = {
+                                                openAiKeyDraft = it
+                                                onOpenAiApiKeyChange(it)
+                                            },
+                                            singleLine = true,
+                                            label = { Text(stringResource(R.string.settings_ai_openai_key_label)) },
+                                            placeholder = { Text(stringResource(R.string.settings_ai_openai_key_placeholder)) },
+                                            visualTransformation = if (openAiKeyVisible) {
+                                                VisualTransformation.None
+                                            } else {
+                                                PasswordVisualTransformation()
+                                            },
+                                            trailingIcon = {
+                                                IconButton(onClick = { openAiKeyVisible = !openAiKeyVisible }) {
+                                                    Icon(
+                                                        imageVector = if (openAiKeyVisible) {
+                                                            Icons.Rounded.VisibilityOff
+                                                        } else {
+                                                            Icons.Rounded.Visibility
+                                                        },
+                                                        contentDescription = stringResource(R.string.settings_ai_key_toggle_cd)
+                                                    )
+                                                }
+                                            },
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                fontFamily = JetBrainsMonoFontFamily
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("settings_openai_api_key_input")
+                                        )
+
+                                        OutlinedTextField(
+                                            value = openAiModelDraft,
+                                            onValueChange = { openAiModelDraft = it },
+                                            singleLine = true,
+                                            label = { Text(stringResource(R.string.settings_ai_openai_model_label)) },
+                                            placeholder = { Text(stringResource(R.string.settings_ai_openai_model_placeholder)) },
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                fontFamily = JetBrainsMonoFontFamily
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("settings_openai_model_input")
+                                        )
+
+                                        Button(
+                                            onClick = {
+                                                if (onOpenAiBaseUrlChange(openAiBaseUrlDraft)) {
+                                                    openAiBaseUrlError = null
+                                                    onOpenAiApiKeyChange(openAiKeyDraft)
+                                                    onOpenAiModelChange(openAiModelDraft)
+                                                    onShowMessage(aiSavedMsg)
+                                                } else {
+                                                    openAiBaseUrlError = aiBaseUrlInvalidMsg
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("settings_openai_save_button")
+                                        ) {
+                                            Text(stringResource(R.string.profiles_save))
                                         }
                                     }
                                 }

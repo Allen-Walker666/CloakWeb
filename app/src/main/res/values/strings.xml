@@ -62,7 +62,7 @@
     <string name="profiles_auto_ip_detecting">Определение IP…</string>
     <string name="profiles_ip_not_detected">IP не определён — нажмите для синхронизации</string>
     <string name="profiles_ip_refresh_cd">Обновить IP и страну</string>
-    <string name="profiles_vpn_hint">Выбор страны, типа устройства (Телефон / ПК) и браузера настраивает часовой пояс, Accept-Language, WebGL GPU и модель устройства. При смене профиля cookies, кэш и WebStorage очищаются автоматически.</string>
+    <string name="profiles_vpn_hint">Каждый профиль работает в изолированном контейнере GeckoView (отдельные cookies, кэш и localStorage) со своим User-Agent и языком без стирания данных других профилей.</string>
     <string name="profiles_device_type_header">Тип устройства</string>
     <string name="profiles_device_type_all">Все</string>
     <string name="profiles_device_type_mobile">Телефон</string>
@@ -89,7 +89,7 @@
     <string name="profiles_proxy_dialog_title">Локальный HTTP-прокси</string>
     <string name="profiles_proxy_dialog_desc">Укажите адрес в формате host:port (например, 127.0.0.1:8080). Оставьте пустым для использования системного подключения / VPN.</string>
     <string name="profiles_proxy_placeholder">127.0.0.1:8080</string>
-    <string name="profiles_proxy_unsupported">ProxyController не поддерживается текущей версией WebView</string>
+    <string name="profiles_proxy_unsupported">GeckoView использует системное подключение и VPN устройства</string>
     <string name="profiles_proxy_invalid">Неверный формат. Используйте host:port (порт 1–65535)</string>
     <string name="profiles_proxy_saved">Настройка прокси обновлена</string>
     <string name="profiles_save">Сохранить</string>
@@ -132,10 +132,10 @@
     <string name="settings_section_privacy">Приватность и данные</string>
     <string name="settings_auto_ip_launch_title">Автоматически определять страну при запуске</string>
     <string name="settings_auto_ip_launch_desc">Запрашивать текущий IP/VPN через ipwho.is при старте и подстраивать профиль под регион</string>
-    <string name="settings_auto_wipe_title">Автоочистка при смене профиля</string>
-    <string name="settings_auto_wipe_desc">Удалять cookies, кеш и WebStorage при переключении профиля</string>
+    <string name="settings_auto_wipe_title">Очищать контейнер при пересоздании профиля</string>
+    <string name="settings_auto_wipe_desc">В GeckoView каждый профиль изолирован в своём контейнере (contextId); очистка выполняется только вручную или при сбросе профиля</string>
     <string name="settings_block_3p_cookies_title">Блокировать сторонние cookies</string>
-    <string name="settings_block_3p_cookies_desc">Запрещать межсайтовые трекеры в CookieManager</string>
+    <string name="settings_block_3p_cookies_desc">Изоляция сторонних трекеров через GeckoView ContentBlocking</string>
     <string name="settings_default_webrtc_title">Защита WebRTC по умолчанию</string>
     <string name="settings_default_webrtc_desc">Включать перехват ICE-кандидатов для всех новых профилей</string>
     <string name="settings_open_history">История посещений</string>
@@ -195,9 +195,9 @@
 
     <!-- Force Dark & App Lock (PIN / Biometrics) -->
     <string name="settings_force_dark_web_title">Затемнять светлые сайты</string>
-    <string name="settings_force_dark_web_desc">Принудительная тёмная тема веб-страниц через WebSettingsCompat</string>
-    <string name="settings_doc_start_status_active">DocumentStart JS (main + iframe): активен</string>
-    <string name="settings_doc_start_status_fallback">DocumentStart JS: резервный режим onPageStarted</string>
+    <string name="settings_force_dark_web_desc">Принудительная тёмная тема веб-страниц через GeckoView PreferredColorScheme</string>
+    <string name="settings_doc_start_status_active">Движок Mozilla GeckoView • Контейнеры и Anti-Tracking активны</string>
+    <string name="settings_doc_start_status_fallback">Движок Mozilla GeckoView • Инициализация сессии</string>
     <string name="settings_app_lock_title">Блокировка приложения</string>
     <string name="settings_app_lock_desc">Защитить вход в CloakWeb 4-значным PIN-кодом и биометрией</string>
     <string name="settings_app_lock_change_pin">Изменить PIN-код</string>
@@ -334,4 +334,81 @@
     <string name="settings_toolbar_btn_tabs">Вкладки</string>
     <string name="browser_menu_open_profiles">Профили устройств</string>
     <string name="browser_menu_open_settings">Настройки браузера</string>
+    <string name="browser_prompt_ok">ОК</string>
+    <string name="browser_prompt_cancel">Отмена</string>
+    <string name="browser_prompt_input_placeholder">Введите значение…</string>
+    <string name="browser_reader_failed">Не удалось загрузить текст для режима чтения</string>
+
+    <!-- Wallpaper Gallery & Glassmorphism -->
+    <string name="wallpaper_gallery_title">Галерея фонов</string>
+    <string name="wallpaper_gallery_subtitle">Bing Фото дня, HD-обои, ваша галерея и Glassmorphism</string>
+    <string name="wallpaper_tab_bing">Bing дня</string>
+    <string name="wallpaper_tab_picsum">HD-обои</string>
+    <string name="wallpaper_tab_gallery">Галерея</string>
+    <string name="wallpaper_tab_gradients">Градиенты</string>
+    <string name="wallpaper_bing_auto_title">Менять автоматически каждый день</string>
+    <string name="wallpaper_bing_auto_desc">Обновлять фон свежим фото дня Bing при первом запуске за день</string>
+    <string name="wallpaper_bing_loading">Загружаем подборку Bing…</string>
+    <string name="wallpaper_retry">Повторить</string>
+    <string name="wallpaper_picsum_refresh">Обновить</string>
+    <string name="wallpaper_apply">Применить</string>
+    <string name="wallpaper_gallery_empty_hint">Выберите любое фото из памяти телефона через системный Photo Picker (без лишних разрешений)</string>
+    <string name="settings_wallpaper_amoled">AMOLED-чёрный</string>
+    <string name="settings_wallpaper_bing">Bing Фото дня</string>
+    <string name="settings_wallpaper_picsum">Случайные HD-обои</string>
+    <string name="settings_wallpaper_open_gallery">Открыть галерею фонов</string>
+    <string name="wallpaper_glass_section_title">Затемнение и Glassmorphism</string>
+    <string name="wallpaper_glass_opacity_title">Прозрачность карточек</string>
+    <string name="wallpaper_glass_blur_title">Размытие и свечение</string>
+
+    <!-- Start Page Widgets Constructor -->
+    <string name="settings_widgets_title">Виджеты стартовой страницы</string>
+    <string name="settings_widgets_desc">Включайте нужные блоки и меняйте их порядок стрелками ↑ / ↓</string>
+    <string name="settings_widget_clock">Часы, дата и статус IP/профиля</string>
+    <string name="settings_widget_weather">Погода (Open-Meteo без ключа)</string>
+    <string name="settings_widget_bookmarks">Табло закладок</string>
+    <string name="settings_widget_news">Лента новостей (RSS)</string>
+    <string name="settings_widget_move_up_cd">Поднять выше</string>
+    <string name="settings_widget_move_down_cd">Опустить ниже</string>
+    <string name="settings_weather_city_label">Город для погоды (пусто — авто по IP)</string>
+    <string name="settings_weather_city_placeholder">Например, Москва или Berlin</string>
+    <string name="settings_news_rss_label">URL RSS-ленты новостей</string>
+    <string name="settings_news_rss_placeholder">https://news.google.com/rss?hl=ru&amp;gl=RU&amp;ceid=RU:ru</string>
+    <string name="settings_news_rss_invalid">Введите корректный HTTP/HTTPS URL RSS-ленты</string>
+    <string name="settings_news_rss_saved">Настройки виджетов сохранены</string>
+    <string name="settings_news_preset_google">Google Новости</string>
+    <string name="settings_news_preset_habr">Habr</string>
+    <string name="settings_news_preset_lenta">Lenta.ru</string>
+    <string name="widget_weather_loading">Определяем погоду…</string>
+    <string name="widget_weather_error">Не удалось загрузить погоду</string>
+    <string name="widget_news_title">Новости</string>
+    <string name="widget_news_loading">Загружаем RSS-ленту…</string>
+    <string name="widget_news_error">Не удалось загрузить новости</string>
+
+    <!-- Multi-Provider AI & 4 Interactive Modes -->
+    <string name="settings_ai_provider_title">Провайдер ИИ</string>
+    <string name="settings_ai_provider_free">Бесплатный (без ключа)</string>
+    <string name="settings_ai_provider_gemini">Google Gemini</string>
+    <string name="settings_ai_provider_openai">OpenAI-совместимый</string>
+    <string name="settings_ai_free_badge">Работает сразу без API-ключа и регистрации через Pollinations AI с автоматическим резервным каналом.</string>
+    <string name="settings_ai_openai_base_url_label">OpenAI-совместимый Base URL</string>
+    <string name="settings_ai_openai_base_url_placeholder">https://api.groq.com/openai/v1</string>
+    <string name="settings_ai_openai_key_label">API Key (Groq / OpenRouter / свой)</string>
+    <string name="settings_ai_openai_key_placeholder">gsk_… или sk-or-…</string>
+    <string name="settings_ai_openai_model_label">Имя модели</string>
+    <string name="settings_ai_openai_model_placeholder">llama-3.3-70b-versatile</string>
+    <string name="ai_mode_search">ИИ-поиск</string>
+    <string name="ai_mode_cloak_helper">Помощь CloakWeb</string>
+    <string name="ai_mode_page">Страница</string>
+    <string name="ai_mode_youtube">YouTube</string>
+    <string name="ai_sheet_missing_key_provider_desc">Выбранный провайдер требует API-ключ. Добавьте ключ в Настройках или переключитесь на бесплатный встроенный режим без ключа.</string>
+    <string name="ai_mode_search_hint">Задайте любой вопрос — ИИ даст краткий ответ и предложит готовые поисковые запросы, по которым можно сразу перейти в браузере.</string>
+    <string name="ai_cloak_quick_bypass">Как обойти блокировки и капчи?</string>
+    <string name="ai_cloak_quick_containers">Как работают контейнеры GeckoView?</string>
+    <string name="ai_cloak_quick_desktop">Как включить версию для ПК?</string>
+    <string name="ai_youtube_url_label">Ссылка на YouTube видео</string>
+    <string name="ai_youtube_invalid_url">Укажите корректную ссылку на YouTube или откройте видео во вкладке</string>
+    <string name="ai_input_search_placeholder">Спросите ИИ или найдите в сети…</string>
+    <string name="ai_input_cloak_placeholder">Спросите про настройки CloakWeb…</string>
+    <string name="ai_input_youtube_placeholder">Задайте вопрос по этому видео…</string>
 </resources>

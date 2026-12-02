@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -8,27 +7,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.graphics.Bitmap
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
-import android.os.Handler
-import android.os.Looper
-import android.os.Message
-import android.view.View
 import android.view.ViewGroup
-import android.webkit.CookieManager
-import android.webkit.PermissionRequest
-import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebStorage
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -43,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -55,11 +38,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -69,37 +52,39 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.webkit.ScriptHandler
-import androidx.webkit.WebSettingsCompat
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
-import androidx.compose.foundation.layout.padding
-import androidx.compose.runtime.rememberCoroutineScope
 import com.example.MainActivity
 import com.example.R
-import com.example.data.AdBlockFilter
 import com.example.data.BookmarkItem
 import com.example.data.BrowserSettings
 import com.example.data.DeepMaskingScriptBuilder
 import com.example.data.DeviceProfile
+import com.example.data.GeckoEngineManager
 import com.example.data.PageTranslatorEngine
+import com.example.data.TextNodeSegment
 import com.example.ui.theme.isCloakDarkTheme
 import com.example.viewmodel.CloakUiState
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import org.json.JSONTokener
-import java.io.ByteArrayInputStream
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebResponse
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.resume
 
-private class TabWebViewHolder(
-    val webView: WebView,
-    val isIncognito: Boolean = false,
-    val destroyed: AtomicBoolean = AtomicBoolean(false),
-    var scriptHandler: ScriptHandler? = null,
+private class TabGeckoHolder(
+    val session: GeckoSession,
+    val profileId: String,
+    val isIncognito: Boolean,
+    val closed: AtomicBoolean = AtomicBoolean(false),
+    var currentUrl: String = "",
+    var currentTitle: String = "",
+    var canGoBack: Boolean = false,
+    var canGoForward: Boolean = false,
+    var isLoading: Boolean = false,
+    var progress: Int = 0,
     var lastLoadedUrl: String = "",
     var lastLoadedReloadNonce: Long = -1L,
-    var lastAppliedProfileSignature: String = ""
+    var lastAppliedSettingsSignature: String = ""
 )
 
 private tailrec fun Context.findMainActivity(): MainActivity? = when (this) {
@@ -108,8 +93,8 @@ private tailrec fun Context.findMainActivity(): MainActivity? = when (this) {
     else -> null
 }
 
-private val DANGEROUS_WEB_SCHEMES = setOf(
-    "javascript", "vbscript", "file", "data", "content", "blob", "about"
+private val BLOCKED_WEB_SCHEMES = setOf(
+    "javascript", "vbscript", "file", "content"
 )
 
 private fun isHttpOrHttps(url: String?): Boolean {
@@ -118,106 +103,12 @@ private fun isHttpOrHttps(url: String?): Boolean {
     return scheme == "http" || scheme == "https"
 }
 
-private fun decodeJsStringResult(raw: String?): String {
-    if (raw.isNullOrBlank() || raw == "null") return ""
-    return runCatching {
-        val parsed = JSONTokener(raw).nextValue()
-        parsed as? String ?: raw
-    }.getOrDefault(raw)
+private fun isAllowedInternalUri(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val scheme = runCatching { Uri.parse(url).scheme?.lowercase() }.getOrNull()
+    return scheme == "http" || scheme == "https" || scheme == "about" || scheme == "data" || scheme == "blob"
 }
 
-private fun buildReaderModeJs(isDark: Boolean): String {
-    val bg = if (isDark) "#121518" else "#FAFAF7"
-    val fg = if (isDark) "#E6E9ED" else "#1C2127"
-    val muted = if (isDark) "#9BA4AE" else "#5A6570"
-    val accent = if (isDark) "#34D399" else "#059669"
-    val cardBg = if (isDark) "#1C2126" else "#EFEFE9"
-    return """
-        (function(){
-          if (window.__cloakReaderActive) {
-            window.location.reload();
-            return 'off';
-          }
-          window.__cloakReaderActive = true;
-          var title = document.title || '';
-          var root = document.querySelector('article') || document.querySelector('main') || document.querySelector('[role="main"]') || document.body;
-          var clone = root ? root.cloneNode(true) : document.createElement('div');
-          var junk = clone.querySelectorAll('script,style,noscript,iframe,nav,header,footer,aside,form,button,svg,.ad,.ads,.advertisement,[class*="banner"],[class*="cookie"],[class*="popup"],[class*="sidebar"]');
-          junk.forEach(function(el){ el.remove(); });
-          var blocks = [];
-          clone.querySelectorAll('h1,h2,h3,p,li,blockquote,pre,img').forEach(function(el){
-            var tag = el.tagName.toLowerCase();
-            if (tag === 'img') {
-              var src = el.getAttribute('src') || el.getAttribute('data-src') || '';
-              if (src && (src.indexOf('http://') === 0 || src.indexOf('https://') === 0 || src.indexOf('/') === 0)) {
-                blocks.push({tag:'img', src: src, alt: el.getAttribute('alt') || ''});
-              }
-            } else {
-              var txt = (el.innerText || el.textContent || '').trim();
-              if (txt.length > 0) {
-                blocks.push({tag: tag, text: txt});
-              }
-            }
-          });
-          if (blocks.length === 0) {
-            var fallbackText = (document.body && document.body.innerText ? document.body.innerText : '').trim();
-            fallbackText.split(/\n{2,}/).forEach(function(p){
-              var t = p.trim();
-              if (t.length > 0) blocks.push({tag:'p', text: t});
-            });
-          }
-          document.head.innerHTML = '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">';
-          document.body.innerHTML = '';
-          document.documentElement.style.background = '$bg';
-          document.body.style.cssText = 'margin:0;padding:20px 18px 48px;background:$bg;color:$fg;font-family:Georgia,serif;font-size:19px;line-height:1.68;max-width:720px;margin-left:auto;margin-right:auto;';
-          var bar = document.createElement('div');
-          bar.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:10px 14px;margin-bottom:20px;border-radius:12px;background:$cardBg;font-family:sans-serif;font-size:13px;color:$muted;';
-          var label = document.createElement('span');
-          label.textContent = 'CloakWeb • Режим чтения';
-          var exitBtn = document.createElement('a');
-          exitBtn.textContent = 'Оригинал';
-          exitBtn.href = '#';
-          exitBtn.style.cssText = 'color:$accent;text-decoration:none;font-weight:600;';
-          exitBtn.onclick = function(e){ e.preventDefault(); window.location.reload(); };
-          bar.appendChild(label);
-          bar.appendChild(exitBtn);
-          document.body.appendChild(bar);
-          if (title) {
-            var h = document.createElement('h1');
-            h.textContent = title;
-            h.style.cssText = 'font-family:sans-serif;font-size:26px;line-height:1.28;margin:0 0 18px;color:$fg;';
-            document.body.appendChild(h);
-          }
-          blocks.forEach(function(b){
-            if (b.tag === 'img') {
-              var im = document.createElement('img');
-              im.src = b.src;
-              im.alt = b.alt;
-              im.style.cssText = 'max-width:100%;height:auto;border-radius:10px;margin:14px 0;display:block;';
-              document.body.appendChild(im);
-            } else {
-              var node = document.createElement(b.tag === 'li' ? 'p' : b.tag);
-              node.textContent = (b.tag === 'li' ? '• ' : '') + b.text;
-              if (b.tag === 'h1' || b.tag === 'h2' || b.tag === 'h3') {
-                node.style.cssText = 'font-family:sans-serif;margin:22px 0 10px;line-height:1.3;';
-              } else if (b.tag === 'blockquote') {
-                node.style.cssText = 'margin:14px 0;padding:10px 14px;border-left:3px solid $accent;background:$cardBg;border-radius:6px;';
-              } else if (b.tag === 'pre') {
-                node.style.cssText = 'overflow-x:auto;padding:12px;background:$cardBg;border-radius:8px;font-family:monospace;font-size:14px;';
-              } else {
-                node.style.cssText = 'margin:0 0 14px;';
-              }
-              document.body.appendChild(node);
-            }
-          });
-          window.scrollTo(0, 0);
-          return 'on';
-        })();
-    """.trimIndent()
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-@Suppress("DEPRECATION")
 @Composable
 fun BrowserScreen(
     state: CloakUiState,
@@ -261,6 +152,7 @@ fun BrowserScreen(
     val shareChooserTitle = stringResource(R.string.browser_share_chooser)
     val linkCopiedMsg = stringResource(R.string.browser_link_copied)
     val readerEnabledMsg = stringResource(R.string.browser_reader_mode_enabled)
+    val readerFailedMsg = stringResource(R.string.browser_reader_failed)
     val translateInProgressMsg = stringResource(R.string.browser_translate_in_progress)
     val translateDoneMsg = stringResource(R.string.browser_translate_done)
     val translateRestoredMsg = stringResource(R.string.browser_translate_restored)
@@ -272,34 +164,29 @@ fun BrowserScreen(
     var editingBookmark by remember { mutableStateOf<BookmarkItem?>(null) }
     var contextMenuTarget by remember { mutableStateOf<WebContextTarget?>(null) }
     var showAiSheet by remember { mutableStateOf(false) }
+    var pendingPrompt by remember { mutableStateOf<PendingGeckoPrompt?>(null) }
 
-    // Safe DOM-preserving translation state per tab
+    // Page translation state per tab
     val translatedTabs = remember { mutableStateMapOf<String, Boolean>() }
     var translatingTabId by remember { mutableStateOf<String?>(null) }
 
-    // Fullscreen video state
-    var customView by remember { mutableStateOf<View?>(null) }
-    var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    // Fullscreen video state reported by GeckoSession.ContentDelegate.onFullScreen
+    var isFullscreenContent by remember { mutableStateOf(false) }
 
-    // Find in Page state
+    // Find in Page state via GeckoSession.finder
     var isFindInPageOpen by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var findActiveOrdinal by remember { mutableIntStateOf(0) }
     var findTotalMatches by remember { mutableIntStateOf(0) }
 
-    // Auto-hide browser chrome on webpage scroll
-    var barsVisible by remember { mutableStateOf(true) }
-
     // Address bar state
     var isAddressBarFocused by remember { mutableStateOf(false) }
     var addressFieldValue by remember { mutableStateOf(TextFieldValue(activeTab.url)) }
 
-    // Stable updated references for WebView callbacks
+    // Stable updated references for GeckoSession delegate callbacks
     val currentProfile by rememberUpdatedState(activeProfile)
     val currentSettings by rememberUpdatedState(state.settings)
     val currentActiveTabId by rememberUpdatedState(activeTab.id)
-    val currentAddressFocused by rememberUpdatedState(isAddressBarFocused)
-    val currentFindOpen by rememberUpdatedState(isFindInPageOpen)
     val currentNavCallback by rememberUpdatedState(onTabNavigationUpdate)
     val currentHistoryCallback by rememberUpdatedState(onRecordHistory)
     val currentNewTabCallback by rememberUpdatedState(onOpenNewTabWithUrl)
@@ -308,22 +195,61 @@ fun BrowserScreen(
     val currentFullscreenCallback by rememberUpdatedState(onFullscreenChanged)
     val currentExternalLaunchCallback by rememberUpdatedState(onExternalActivityLaunch)
 
-    val docStartSupported = remember {
-        WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
-    }
-
-    // Pool of live WebViews keyed by tabId
-    val webViewPool = remember { mutableStateMapOf<String, TabWebViewHolder>() }
+    // Pool of live GeckoSessions keyed by tabId
+    val sessionPool = remember { mutableStateMapOf<String, TabGeckoHolder>() }
     val crashedTabs = remember { mutableStateMapOf<String, Boolean>() }
     var poolRevision by remember { mutableIntStateOf(0) }
+    var attachedGeckoView by remember { mutableStateOf<GeckoView?>(null) }
     var lastAppliedWipeNonce by remember { mutableStateOf(state.sessionWipeNonce) }
     var lastAppliedIncognitoCleanupNonce by remember { mutableStateOf(state.incognitoCleanupNonce) }
 
-    fun exitFullscreenVideo() {
-        runCatching { customViewCallback?.onCustomViewHidden() }
-        customView = null
-        customViewCallback = null
-        currentFullscreenCallback(false)
+    // Ensure singleton GeckoRuntime is initialized strictly once per process
+    val geckoRuntime = remember(context.applicationContext) {
+        GeckoEngineManager.getOrCreateRuntime(
+            context = context.applicationContext,
+            settings = state.settings,
+            activeProfile = activeProfile
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        onDocumentStartSupported(true)
+    }
+
+    LaunchedEffect(state.settings, activeProfile) {
+        GeckoEngineManager.syncRuntimeSettings(state.settings, activeProfile)
+    }
+
+    fun emitTabNavState(tabId: String, holder: TabGeckoHolder) {
+        currentNavCallback(
+            tabId,
+            holder.currentUrl.takeIf { it.isNotBlank() },
+            holder.currentTitle.takeIf { it.isNotBlank() },
+            holder.isLoading,
+            holder.progress,
+            holder.canGoBack,
+            holder.canGoForward
+        )
+    }
+
+    fun closeHolder(holder: TabGeckoHolder?) {
+        if (holder == null) return
+        if (holder.closed.compareAndSet(false, true)) {
+            runCatching {
+                val view = attachedGeckoView
+                if (view != null && view.session === holder.session) {
+                    view.releaseSession()
+                }
+                holder.session.navigationDelegate = null
+                holder.session.progressDelegate = null
+                holder.session.contentDelegate = null
+                holder.session.promptDelegate = null
+                holder.session.historyDelegate = null
+                if (holder.session.isOpen) {
+                    holder.session.close()
+                }
+            }
+        }
     }
 
     fun closeFindInPage() {
@@ -331,153 +257,36 @@ fun BrowserScreen(
         findQuery = ""
         findActiveOrdinal = 0
         findTotalMatches = 0
-        webViewPool[activeTab.id]?.takeIf { !it.destroyed.get() }?.let { holder ->
-            runCatching { holder.webView.clearMatches() }
+        sessionPool[activeTab.id]?.takeIf { !it.closed.get() }?.let { holder ->
+            runCatching { holder.session.finder.clear() }
         }
     }
 
-    fun clearAllWebViewSessionData() {
+    fun runFindInPage(query: String, flags: Int = 0) {
+        val holder = sessionPool[activeTab.id]?.takeIf { !it.closed.get() } ?: return
+        if (query.isEmpty()) {
+            findActiveOrdinal = 0
+            findTotalMatches = 0
+            runCatching { holder.session.finder.clear() }
+            return
+        }
         runCatching {
-            CookieManager.getInstance().apply {
-                removeAllCookies(null)
-                removeSessionCookies(null)
-                flush()
-            }
-            WebStorage.getInstance().deleteAllData()
-            webViewPool.values.forEach { holder ->
-                if (!holder.destroyed.get()) {
-                    holder.webView.clearCache(true)
-                    holder.webView.clearFormData()
-                    holder.webView.clearHistory()
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(activeTab.id, activeTab.url, activeTab.isStartPage, isAddressBarFocused) {
-        if (!isAddressBarFocused) {
-            val targetText = if (activeTab.isStartPage) "" else activeTab.url
-            if (addressFieldValue.text != targetText) {
-                addressFieldValue = TextFieldValue(
-                    text = targetText,
-                    selection = TextRange(targetText.length)
-                )
-            }
-        }
-    }
-
-    // Reveal bars and reset Find-in-Page / fullscreen on tab switch or start page
-    LaunchedEffect(activeTab.id, activeTab.isStartPage) {
-        barsVisible = true
-        if (isFindInPageOpen) {
-            closeFindInPage()
-        }
-        if (customView != null) {
-            exitFullscreenVideo()
-        }
-    }
-
-    LaunchedEffect(isAddressBarFocused, isFindInPageOpen) {
-        if (isAddressBarFocused || isFindInPageOpen) {
-            barsVisible = true
-        }
-    }
-
-    LaunchedEffect(docStartSupported) {
-        onDocumentStartSupported(docStartSupported)
-    }
-
-    fun destroyHolder(holder: TabWebViewHolder?) {
-        if (holder == null) return
-        runCatching { holder.scriptHandler?.remove() }
-        holder.scriptHandler = null
-        if (holder.destroyed.compareAndSet(false, true)) {
-            runCatching {
-                holder.webView.stopLoading()
-                if (holder.isIncognito) {
-                    holder.webView.clearCache(true)
-                    holder.webView.clearHistory()
-                    holder.webView.clearFormData()
-                }
-                holder.webView.setOnLongClickListener(null)
-                holder.webView.setDownloadListener(null)
-                holder.webView.setFindListener(null)
-                holder.webView.setOnScrollChangeListener(null)
-                holder.webView.webChromeClient = null
-                holder.webView.webViewClient = WebViewClient()
-                (holder.webView.parent as? ViewGroup)?.removeView(holder.webView)
-                holder.webView.removeAllViews()
-                holder.webView.destroy()
-            }
-        }
-    }
-
-    fun configureSettingsAndMasking(
-        holder: TabWebViewHolder,
-        profile: DeviceProfile,
-        settings: BrowserSettings
-    ) {
-        val wv = holder.webView
-        val isDesktopEffective = DeepMaskingScriptBuilder.isEffectiveDesktop(profile, settings.desktopMode)
-        val signature = "${profile.id}_${profile.deviceCategory.id}_${profile.browserFamily.id}_${profile.userAgent.hashCode()}_${profile.locale.language}_${profile.webgl.renderer.hashCode()}_${profile.layers.hashCode()}_${profile.noise}_${settings.desktopMode}_${settings.javaScriptEnabled}_${settings.textZoomPercent}_${settings.blockThirdPartyCookies}_${settings.forceDarkWebPages}_${holder.isIncognito}"
-        if (holder.lastAppliedProfileSignature == signature) return
-        holder.lastAppliedProfileSignature = signature
-
-        runCatching {
-            wv.settings.apply {
-                javaScriptEnabled = settings.javaScriptEnabled
-                domStorageEnabled = true
-                databaseEnabled = !holder.isIncognito
-                saveFormData = !holder.isIncognito
-                cacheMode = if (holder.isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
-                allowFileAccess = true
-                allowContentAccess = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                setSupportMultipleWindows(true)
-                javaScriptCanOpenWindowsAutomatically = true
-                textZoom = settings.textZoomPercent
-                useWideViewPort = true
-                loadWithOverviewMode = true
-                userAgentString = if (profile.layers.navigatorAndLocale || isDesktopEffective) {
-                    DeepMaskingScriptBuilder.effectiveUserAgent(profile, settings.desktopMode)
-                } else {
-                    WebSettings.getDefaultUserAgent(context)
-                }
-            }
-            // Enforce desktop viewport zoom scale so CSS @media queries switch to full PC layout
-            wv.setInitialScale(if (isDesktopEffective) 50 else 0)
-
-            // Disable X-Requested-With HTTP header so websites cannot see the Android package name
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
-                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(wv.settings, emptySet())
-            }
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-                WebSettingsCompat.setAlgorithmicDarkeningAllowed(wv.settings, settings.forceDarkWebPages)
-            } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
-                WebSettingsCompat.setForceDark(
-                    wv.settings,
-                    if (settings.forceDarkWebPages) {
-                        WebSettingsCompat.FORCE_DARK_ON
-                    } else {
-                        WebSettingsCompat.FORCE_DARK_OFF
+            holder.session.finder.find(query, flags).accept(
+                { result ->
+                    if (result != null) {
+                        findTotalMatches = result.total
+                        findActiveOrdinal = if (result.total > 0) {
+                            (result.current - 1).coerceAtLeast(0)
+                        } else {
+                            0
+                        }
                     }
-                )
-            }
-            CookieManager.getInstance().apply {
-                setAcceptCookie(true)
-                setAcceptThirdPartyCookies(wv, !settings.blockThirdPartyCookies && !holder.isIncognito)
-            }
-        }
-
-        // Register anti-detect script via WebViewCompat.addDocumentStartJavaScript
-        // so spoofing runs strictly before any page scripts and inside child iframes.
-        runCatching { holder.scriptHandler?.remove() }
-        holder.scriptHandler = null
-        if (docStartSupported) {
-            val js = DeepMaskingScriptBuilder.buildInjectionScript(profile, settings.desktopMode)
-            runCatching {
-                holder.scriptHandler = WebViewCompat.addDocumentStartJavaScript(wv, js, setOf("*"))
-            }
+                },
+                { _ ->
+                    findTotalMatches = 0
+                    findActiveOrdinal = 0
+                }
+            )
         }
     }
 
@@ -517,10 +326,6 @@ fun BrowserScreen(
                 if (!userAgent.isNullOrBlank()) {
                     addRequestHeader("User-Agent", userAgent)
                 }
-                val cookies = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
-                if (!cookies.isNullOrBlank()) {
-                    addRequestHeader("Cookie", cookies)
-                }
                 setTitle(safeFileName)
                 setDescription(parsedUri.host ?: url)
                 setNotificationVisibility(
@@ -548,20 +353,20 @@ fun BrowserScreen(
         }
     }
 
-    fun handleExternalUrl(view: WebView?, uri: Uri): Boolean {
+    fun handleExternalUri(session: GeckoSession?, rawUri: String): Boolean {
+        val uri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return true
         val scheme = uri.scheme?.lowercase().orEmpty()
-        if (scheme.isEmpty() || scheme in DANGEROUS_WEB_SCHEMES) {
+        if (scheme.isEmpty() || scheme in BLOCKED_WEB_SCHEMES) {
             currentBlockedCallback()
             return true
         }
-        if (scheme == "http" || scheme == "https") {
+        if (isAllowedInternalUri(rawUri)) {
             return false
         }
 
-        val urlString = uri.toString()
         if (scheme == "intent") {
             val parsedIntent = runCatching {
-                Intent.parseUri(urlString, Intent.URI_INTENT_SCHEME)
+                Intent.parseUri(rawUri, Intent.URI_INTENT_SCHEME)
             }.getOrNull()
             if (parsedIntent == null) {
                 currentBlockedCallback()
@@ -580,7 +385,7 @@ fun BrowserScreen(
                 val fallbackUri = fallback?.let { runCatching { Uri.parse(it) }.getOrNull() }
                 val fallbackScheme = fallbackUri?.scheme?.lowercase()
                 if ((fallbackScheme == "http" || fallbackScheme == "https") && !fallbackUri.host.isNullOrBlank()) {
-                    view?.loadUrl(fallback)
+                    session?.loadUri(fallback)
                 } else {
                     currentShowMessageCallback(externalNoAppMsg)
                 }
@@ -617,372 +422,346 @@ fun BrowserScreen(
         }
     }
 
-    fun getOrCreateHolder(tabId: String, isIncognito: Boolean): TabWebViewHolder {
-        webViewPool[tabId]?.let { existing ->
-            if (!existing.destroyed.get()) return existing
+    fun buildSessionSignature(profile: DeviceProfile, settings: BrowserSettings): String {
+        val effectiveDesktop = DeepMaskingScriptBuilder.isEffectiveDesktop(profile, settings.desktopMode)
+        return "${profile.id}|$effectiveDesktop|${profile.userAgent.hashCode()}|${profile.layers.navigatorAndLocale}|${settings.adBlockEnabled}|${settings.javaScriptEnabled}"
+    }
+
+    fun getOrCreateHolder(
+        tabId: String,
+        profile: DeviceProfile,
+        isIncognito: Boolean
+    ): TabGeckoHolder {
+        val existing = sessionPool[tabId]
+        // Reuse existing session if open and bound to the same profile container (contextId) & incognito mode
+        if (existing != null &&
+            !existing.closed.get() &&
+            existing.session.isOpen &&
+            existing.isIncognito == isIncognito &&
+            (isIncognito || existing.profileId == profile.id)
+        ) {
+            return existing
         }
 
-        WebView.setWebContentsDebuggingEnabled(false)
-        val wv = WebView(context).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            setBackgroundColor(surfaceBgArgb)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
-            }
-            settings.apply {
-                javaScriptEnabled = currentSettings.javaScriptEnabled
-                domStorageEnabled = true
-                databaseEnabled = !isIncognito
-                saveFormData = !isIncognito
-                cacheMode = if (isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
-                allowFileAccess = true
-                allowContentAccess = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                setSupportMultipleWindows(true)
-                javaScriptCanOpenWindowsAutomatically = true
-                builtInZoomControls = true
-                displayZoomControls = false
-                loadWithOverviewMode = true
-                useWideViewPort = true
-                textZoom = currentSettings.textZoomPercent
-            }
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
-                runCatching {
-                    WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
-                }
-            }
+        // Profile container changed or old session closed: replace cleanly
+        if (existing != null) {
+            sessionPool.remove(tabId)
+            closeHolder(existing)
         }
 
-        val holder = TabWebViewHolder(webView = wv, isIncognito = isIncognito)
+        val session = GeckoEngineManager.createSession(
+            profile = profile,
+            isDesktopMode = currentSettings.desktopMode,
+            isIncognito = isIncognito,
+            settings = currentSettings
+        )
 
-        currentProfile?.let { profile ->
-            configureSettingsAndMasking(holder, profile, currentSettings)
-        }
+        val holder = TabGeckoHolder(
+            session = session,
+            profileId = profile.id,
+            isIncognito = isIncognito,
+            lastAppliedSettingsSignature = buildSessionSignature(profile, currentSettings)
+        )
 
-        // Long-press context menu on links and images via WebView.hitTestResult
-        wv.setOnLongClickListener { view ->
-            val targetWv = view as? WebView ?: return@setOnLongClickListener false
-            val hit = targetWv.hitTestResult
-            when (hit.type) {
-                WebView.HitTestResult.SRC_ANCHOR_TYPE -> {
-                    val url = hit.extra
-                    if (isHttpOrHttps(url)) {
-                        contextMenuTarget = WebContextTarget(
-                            openUrl = url!!,
-                            downloadUrl = url,
-                            isImage = false
-                        )
-                        true
-                    } else {
-                        false
-                    }
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean
+            ) {
+                if (holder.closed.get()) return
+                if (!url.isNullOrBlank() && url != "about:blank" && !url.startsWith("data:")) {
+                    holder.currentUrl = url
+                    holder.lastLoadedUrl = url
                 }
-
-                WebView.HitTestResult.IMAGE_TYPE -> {
-                    val src = hit.extra
-                    if (isHttpOrHttps(src)) {
-                        contextMenuTarget = WebContextTarget(
-                            openUrl = src!!,
-                            downloadUrl = src,
-                            isImage = true
-                        )
-                        true
-                    } else {
-                        false
-                    }
-                }
-
-                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
-                    val fallbackSrc = hit.extra
-                    val handler = Handler(Looper.getMainLooper()) { msg ->
-                        val href = msg.data?.getString("url")
-                        val src = msg.data?.getString("src") ?: fallbackSrc
-                        val bestOpen = when {
-                            isHttpOrHttps(href) -> href!!
-                            isHttpOrHttps(src) -> src!!
-                            else -> null
-                        }
-                        val bestDownload = when {
-                            isHttpOrHttps(src) -> src!!
-                            isHttpOrHttps(href) -> href!!
-                            else -> null
-                        }
-                        if (bestOpen != null && bestDownload != null) {
-                            contextMenuTarget = WebContextTarget(
-                                openUrl = bestOpen,
-                                downloadUrl = bestDownload,
-                                isImage = true
-                            )
-                        }
-                        true
-                    }
-                    val message = handler.obtainMessage()
-                    targetWv.requestFocusNodeHref(message)
-                    true
-                }
-
-                else -> false
-            }
-        }
-
-        wv.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
-            enqueueSystemDownload(url, userAgent, contentDisposition, mimetype)
-        }
-
-        wv.setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
-            if (tabId == currentActiveTabId) {
-                findActiveOrdinal = activeMatchOrdinal
-                findTotalMatches = numberOfMatches
-            }
-        }
-
-        wv.setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
-            if (tabId != currentActiveTabId) return@setOnScrollChangeListener
-            val dy = scrollY - oldScrollY
-            if (scrollY <= 24 || dy < -14) {
-                if (!barsVisible) barsVisible = true
-            } else if (scrollY > 120 && dy > 18 && !currentAddressFocused && !currentFindOpen) {
-                if (barsVisible) barsVisible = false
-            }
-        }
-
-        wv.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): Boolean {
-                val uri = request?.url ?: return true
-                if (handleExternalUrl(view, uri)) {
-                    return true
-                }
-                // Sync Accept-Language header with the active profile locale on main-frame link clicks
-                val profile = currentProfile
-                if (view != null &&
-                    profile != null &&
-                    profile.layers.navigatorAndLocale &&
-                    request.isForMainFrame &&
-                    !request.isRedirect &&
-                    request.method.equals("GET", ignoreCase = true)
-                ) {
-                    val expectedLang = profile.locale.buildAcceptLanguageHeader()
-                    val existingLang = request.requestHeaders?.entries
-                        ?.firstOrNull { it.key.equals("Accept-Language", ignoreCase = true) }
-                        ?.value
-                    if (!existingLang.equals(expectedLang, ignoreCase = true)) {
-                        view.loadUrl(uri.toString(), mapOf("Accept-Language" to expectedLang))
-                        return true
-                    }
-                }
-                return false
+                emitTabNavState(tabId, holder)
             }
 
-            override fun shouldInterceptRequest(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): WebResourceResponse? {
-                if (currentSettings.adBlockEnabled && request?.isForMainFrame == false) {
-                    if (AdBlockFilter.shouldBlock(request.url)) {
-                        return WebResourceResponse(
-                            "text/plain",
-                            "utf-8",
-                            ByteArrayInputStream(ByteArray(0))
-                        )
-                    }
-                }
-                return super.shouldInterceptRequest(view, request)
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                if (holder.closed.get()) return
+                holder.canGoBack = canGoBack
+                emitTabNavState(tabId, holder)
             }
 
-            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                super.onPageStarted(view, url, favicon)
-                translatedTabs[tabId] = false
-                if (translatingTabId == tabId) {
-                    translatingTabId = null
+            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+                if (holder.closed.get()) return
+                holder.canGoForward = canGoForward
+                emitTabNavState(tabId, holder)
+            }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny> {
+                val uri = request.uri
+                if (isAllowedInternalUri(uri)) {
+                    return GeckoResult.fromValue(AllowOrDeny.ALLOW)
                 }
-                val profile = currentProfile
-                if (!docStartSupported && currentSettings.javaScriptEnabled && view != null && profile != null) {
-                    val js = DeepMaskingScriptBuilder.buildInjectionScript(
-                        profile,
-                        currentSettings.desktopMode
-                    )
-                    view.evaluateJavascript(js, null)
-                }
-                currentNavCallback(
-                    tabId,
-                    url,
-                    view?.title,
-                    true,
-                    15,
-                    view?.canGoBack() == true,
-                    view?.canGoForward() == true
+                val handledExternally = handleExternalUri(session, uri)
+                return GeckoResult.fromValue(
+                    if (handledExternally) AllowOrDeny.DENY else AllowOrDeny.ALLOW
                 )
             }
 
-            override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url)
+            override fun onNewSession(
+                session: GeckoSession,
+                uri: String
+            ): GeckoResult<GeckoSession> {
+                if (isHttpOrHttps(uri)) {
+                    currentNewTabCallback(uri)
+                } else if (uri.isNotBlank() && uri != "about:blank") {
+                    handleExternalUri(session, uri)
+                }
+                return GeckoResult.fromValue(null)
+            }
+        }
+
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                if (holder.closed.get()) return
+                if (!url.startsWith("data:") && url != "about:blank") {
+                    holder.currentUrl = url
+                    holder.lastLoadedUrl = url
+                    translatedTabs[tabId] = false
+                    if (translatingTabId == tabId) {
+                        translatingTabId = null
+                    }
+                }
+                holder.isLoading = true
+                holder.progress = 15
+                emitTabNavState(tabId, holder)
+            }
+
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                if (holder.closed.get()) return
+                holder.progress = progress.coerceIn(0, 100)
+                holder.isLoading = progress < 100
+                emitTabNavState(tabId, holder)
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                if (holder.closed.get()) return
                 crashedTabs.remove(tabId)
-                currentNavCallback(
-                    tabId,
-                    url,
-                    view?.title,
-                    false,
-                    100,
-                    view?.canGoBack() == true,
-                    view?.canGoForward() == true
-                )
-                currentHistoryCallback(tabId, url, view?.title)
+                holder.isLoading = false
+                holder.progress = 100
+                emitTabNavState(tabId, holder)
+                if (success && isHttpOrHttps(holder.currentUrl)) {
+                    currentHistoryCallback(tabId, holder.currentUrl, holder.currentTitle)
+                }
+            }
+        }
+
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                if (holder.closed.get()) return
+                if (!title.isNullOrBlank()) {
+                    holder.currentTitle = title
+                }
+                emitTabNavState(tabId, holder)
+                if (isHttpOrHttps(holder.currentUrl)) {
+                    currentHistoryCallback(tabId, holder.currentUrl, title)
+                }
             }
 
-            override fun onRenderProcessGone(
-                view: WebView?,
-                detail: RenderProcessGoneDetail?
-            ): Boolean {
-                webViewPool.remove(tabId)
-                destroyHolder(holder)
+            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+                if (tabId == currentActiveTabId) {
+                    isFullscreenContent = fullScreen
+                    currentFullscreenCallback(fullScreen)
+                }
+            }
+
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                val url = response.uri
+                val contentType = response.headers["Content-Type"] ?: response.headers["content-type"]
+                val contentDisposition = response.headers["Content-Disposition"]
+                    ?: response.headers["content-disposition"]
+                val ua = currentProfile?.let { p ->
+                    DeepMaskingScriptBuilder.effectiveUserAgent(p, currentSettings.desktopMode)
+                }
+                enqueueSystemDownload(url, ua, contentDisposition, contentType)
+            }
+
+            override fun onContextMenu(
+                session: GeckoSession,
+                screenX: Int,
+                screenY: Int,
+                element: GeckoSession.ContentDelegate.ContextElement
+            ) {
+                val link = element.linkUri?.takeIf { isHttpOrHttps(it) }
+                val src = element.srcUri?.takeIf { isHttpOrHttps(it) }
+                val isImage = element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE
+                val openUrl = link ?: src
+                val downloadUrl = if (isImage) (src ?: link) else (link ?: src)
+                if (openUrl != null && downloadUrl != null) {
+                    contextMenuTarget = WebContextTarget(
+                        openUrl = openUrl,
+                        downloadUrl = downloadUrl,
+                        isImage = isImage
+                    )
+                }
+            }
+
+            override fun onCrash(session: GeckoSession) {
+                sessionPool.remove(tabId)
+                closeHolder(holder)
                 crashedTabs[tabId] = true
                 currentNavCallback(tabId, null, null, false, 0, false, false)
                 poolRevision += 1
-                return true
+            }
+
+            override fun onKill(session: GeckoSession) {
+                sessionPool.remove(tabId)
+                closeHolder(holder)
+                crashedTabs[tabId] = true
+                currentNavCallback(tabId, null, null, false, 0, false, false)
+                poolRevision += 1
             }
         }
 
-        wv.webChromeClient = object : WebChromeClient() {
-            override fun onPermissionRequest(request: PermissionRequest?) {
-                request?.deny()
+        session.promptDelegate = object : GeckoSession.PromptDelegate {
+            override fun onAlertPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                pendingPrompt = PendingGeckoPrompt.Alert(prompt, result)
+                return result
             }
 
-            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                if (view == null || customView != null) {
-                    callback?.onCustomViewHidden()
-                    return
-                }
-                customView = view
-                customViewCallback = callback
-                currentFullscreenCallback(true)
+            override fun onButtonPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                pendingPrompt = PendingGeckoPrompt.Confirm(prompt, result)
+                return result
             }
 
-            override fun onHideCustomView() {
-                exitFullscreenVideo()
+            override fun onTextPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                pendingPrompt = PendingGeckoPrompt.TextInput(prompt, result)
+                return result
             }
 
-            override fun onShowFileChooser(
-                webView: WebView?,
-                filePathCallback: ValueCallback<Array<Uri>>?,
-                fileChooserParams: FileChooserParams?
-            ): Boolean {
-                if (filePathCallback == null) return false
+            override fun onFilePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.FilePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
                 val activity = (context as? MainActivity) ?: context.findMainActivity()
                 if (activity == null) {
-                    runCatching { filePathCallback.onReceiveValue(null) }
-                    return true
+                    result.complete(prompt.dismiss())
+                    return result
                 }
+                val allowMultiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
                 currentExternalLaunchCallback()
-                activity.openWebFileChooser(filePathCallback, fileChooserParams?.acceptTypes)
-                return true
-            }
-
-            override fun onReceivedTitle(view: WebView?, title: String?) {
-                super.onReceivedTitle(view, title)
-                currentNavCallback(
-                    tabId,
-                    view?.url,
-                    title,
-                    (view?.progress ?: 100) < 100,
-                    view?.progress ?: 100,
-                    view?.canGoBack() == true,
-                    view?.canGoForward() == true
-                )
-                currentHistoryCallback(tabId, view?.url, title)
-            }
-
-            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                currentNavCallback(
-                    tabId,
-                    view?.url,
-                    view?.title,
-                    newProgress < 100,
-                    newProgress,
-                    view?.canGoBack() == true,
-                    view?.canGoForward() == true
-                )
-            }
-
-            override fun onCreateWindow(
-                view: WebView?,
-                isDialog: Boolean,
-                isUserGesture: Boolean,
-                resultMsg: Message?
-            ): Boolean {
-                val hitUrl = view?.hitTestResult?.extra
-                if (isHttpOrHttps(hitUrl)) {
-                    currentNewTabCallback(hitUrl!!)
-                    return false
-                }
-
-                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                val tempWebView = WebView(context).apply {
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(
-                            v: WebView?,
-                            request: WebResourceRequest?
-                        ): Boolean {
-                            val targetUri = request?.url
-                            if (targetUri != null) {
-                                val scheme = targetUri.scheme?.lowercase()
-                                if (scheme == "http" || scheme == "https") {
-                                    currentNewTabCallback(targetUri.toString())
-                                } else {
-                                    handleExternalUrl(null, targetUri)
-                                }
-                            }
-                            runCatching { v?.destroy() }
-                            return true
-                        }
+                activity.openWebFileChooser(
+                    acceptTypes = prompt.mimeTypes,
+                    allowMultiple = allowMultiple
+                ) { uris ->
+                    if (uris.isNullOrEmpty()) {
+                        result.complete(prompt.dismiss())
+                    } else if (allowMultiple) {
+                        result.complete(prompt.confirm(context, uris))
+                    } else {
+                        result.complete(prompt.confirm(context, uris.first()))
                     }
                 }
-                transport.webView = tempWebView
-                resultMsg.sendToTarget()
-                return true
+                return result
             }
         }
 
-        webViewPool[tabId] = holder
+        session.historyDelegate = object : GeckoSession.HistoryDelegate {
+            override fun onVisited(
+                session: GeckoSession,
+                url: String,
+                lastVisitedURL: String?,
+                flags: Int
+            ): GeckoResult<Boolean> {
+                if (!holder.isIncognito && isHttpOrHttps(url)) {
+                    currentHistoryCallback(tabId, url, holder.currentTitle)
+                }
+                return GeckoResult.fromValue(true)
+            }
+        }
+
+        session.open(geckoRuntime)
+        sessionPool[tabId] = holder
         return holder
     }
 
-    // Clean up closed tabs from WebView pool
-    LaunchedEffect(state.tabs.map { it.id }) {
-        val validIds = state.tabs.map { it.id }.toSet()
-        val staleIds = webViewPool.keys.filterNot { it in validIds }
-        staleIds.forEach { staleId ->
-            destroyHolder(webViewPool.remove(staleId))
-            crashedTabs.remove(staleId)
+    // Sync address bar text with active tab URL when unfocused
+    LaunchedEffect(activeTab.id, activeTab.url, activeTab.isStartPage, isAddressBarFocused) {
+        if (!isAddressBarFocused) {
+            val targetText = if (activeTab.isStartPage) "" else activeTab.url
+            if (addressFieldValue.text != targetText) {
+                addressFieldValue = TextFieldValue(
+                    text = targetText,
+                    selection = TextRange(targetText.length)
+                )
+            }
         }
     }
 
-    // Wipe cookies, storage, and cache immediately whenever an Incognito tab is closed
+    // Reset Find-in-Page and fullscreen on tab switch or start page
+    LaunchedEffect(activeTab.id, activeTab.isStartPage) {
+        if (isFindInPageOpen) {
+            closeFindInPage()
+        }
+        if (isFullscreenContent) {
+            sessionPool[activeTab.id]?.takeIf { !it.closed.get() }?.let { holder ->
+                runCatching { holder.session.exitFullScreen() }
+            }
+            isFullscreenContent = false
+            currentFullscreenCallback(false)
+        }
+    }
+
+    // Clean up closed tabs from session pool
+    LaunchedEffect(state.tabs.map { it.id }) {
+        val validIds = state.tabs.map { it.id }.toSet()
+        val staleIds = sessionPool.keys.filterNot { it in validIds }
+        staleIds.forEach { staleId ->
+            closeHolder(sessionPool.remove(staleId))
+            crashedTabs.remove(staleId)
+            translatedTabs.remove(staleId)
+        }
+    }
+
+    // Notify when incognito tab is closed (Gecko native private browsing clears private state on session close)
     LaunchedEffect(state.incognitoCleanupNonce) {
         if (state.incognitoCleanupNonce != lastAppliedIncognitoCleanupNonce) {
             lastAppliedIncognitoCleanupNonce = state.incognitoCleanupNonce
-            clearAllWebViewSessionData()
+            GeckoEngineManager.clearCachesOnly()
             onShowMessage(incognitoWipedMsg)
         }
     }
 
-    // Destroy all pooled WebViews and clean up callbacks on dispose
+    // Dispose all pooled GeckoSessions when BrowserScreen leaves composition
     DisposableEffect(Unit) {
         onDispose {
-            if (customView != null) {
-                exitFullscreenVideo()
+            if (isFullscreenContent) {
+                isFullscreenContent = false
+                currentFullscreenCallback(false)
             }
-            webViewPool.values.toList().forEach { destroyHolder(it) }
-            webViewPool.clear()
+            attachedGeckoView?.let { view ->
+                runCatching {
+                    if (view.session != null) {
+                        view.releaseSession()
+                    }
+                }
+            }
+            attachedGeckoView = null
+            sessionPool.values.toList().forEach { closeHolder(it) }
+            sessionPool.clear()
         }
     }
 
-    // Sync active tab settings, masking script, and URL/reload triggers
+    // Sync active tab GeckoSession settings, profile container, and URL/reload triggers
     LaunchedEffect(
         activeTab.id,
         activeTab.url,
@@ -997,56 +776,87 @@ fun BrowserScreen(
     ) {
         if (activeTab.isStartPage || crashedTabs[activeTab.id] == true) return@LaunchedEffect
         val profile = activeProfile ?: return@LaunchedEffect
-        val holder = getOrCreateHolder(activeTab.id, activeTab.isIncognito)
-        val settingsChanged = holder.lastAppliedProfileSignature.isNotEmpty()
-        val prevSignature = holder.lastAppliedProfileSignature
-        configureSettingsAndMasking(holder, profile, state.settings)
-        val signatureChanged = settingsChanged && prevSignature != holder.lastAppliedProfileSignature
 
-        val needsLoad = holder.lastLoadedUrl != activeTab.url ||
-            holder.lastLoadedReloadNonce != activeTab.reloadNonce ||
-            signatureChanged
+        val existingBefore = sessionPool[activeTab.id]
+        val containerChanged = existingBefore != null &&
+            !activeTab.isIncognito &&
+            existingBefore.profileId != profile.id
+
+        val holder = getOrCreateHolder(activeTab.id, profile, activeTab.isIncognito)
+        if (containerChanged) {
+            poolRevision += 1
+        }
+
+        val newSig = buildSessionSignature(profile, state.settings)
+        val settingsChanged = holder.lastAppliedSettingsSignature != newSig
+        if (settingsChanged) {
+            holder.lastAppliedSettingsSignature = newSig
+            GeckoEngineManager.updateMutableSessionSettings(
+                session = holder.session,
+                profile = profile,
+                isDesktopMode = state.settings.desktopMode,
+                settings = state.settings
+            )
+        }
+
+        val needsLoad = containerChanged ||
+            (activeTab.isSelfTest && (
+                holder.lastLoadedUrl != activeTab.url ||
+                    holder.lastLoadedReloadNonce != activeTab.reloadNonce ||
+                    settingsChanged
+                )) ||
+            (!activeTab.isSelfTest && (
+                settingsChanged ||
+                    holder.lastLoadedReloadNonce != activeTab.reloadNonce ||
+                    (holder.lastLoadedUrl != activeTab.url && holder.currentUrl != activeTab.url)
+                ))
 
         if (needsLoad && activeTab.url.isNotBlank()) {
-            holder.lastLoadedUrl = activeTab.url
+            val targetUrl = if ((settingsChanged || containerChanged) && !activeTab.isSelfTest) {
+                holder.currentUrl.takeIf { isHttpOrHttps(it) || it.startsWith("about:") }
+                    ?: activeTab.url
+            } else {
+                activeTab.url
+            }
+            holder.lastLoadedUrl = targetUrl
             holder.lastLoadedReloadNonce = activeTab.reloadNonce
             runCatching {
                 if (activeTab.isSelfTest) {
-                    val html = DeepMaskingScriptBuilder.buildSelfCheckHtml(profile, state.settings.desktopMode)
-                    holder.webView.loadDataWithBaseURL(
-                        CloakUiState.SELF_TEST_URL,
-                        html,
-                        "text/html",
-                        "UTF-8",
-                        null
+                    val html = DeepMaskingScriptBuilder.buildSelfCheckHtml(profile, state.isDesktopMode)
+                    holder.session.load(
+                        GeckoSession.Loader().data(html, "text/html")
                     )
+                } else if (settingsChanged && targetUrl == holder.currentUrl && !containerChanged) {
+                    holder.session.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
                 } else {
-                    val headers = buildMap {
-                        if (profile.layers.navigatorAndLocale) {
-                            put("Accept-Language", profile.locale.buildAcceptLanguageHeader())
-                        }
+                    val loader = GeckoSession.Loader().uri(targetUrl)
+                    if (profile.layers.navigatorAndLocale && isHttpOrHttps(targetUrl)) {
+                        loader.additionalHeaders(
+                            mapOf("Accept-Language" to profile.locale.buildAcceptLanguageHeader())
+                        )
                     }
-                    holder.webView.loadUrl(activeTab.url, headers)
+                    holder.session.load(loader)
                 }
             }
         }
     }
 
-    // Handle explicit session wipe (cookies, WebStorage, cache, form data)
+    // Handle explicit session wipe (cookies, cache, DOM storage)
     LaunchedEffect(state.sessionWipeNonce) {
         if (state.sessionWipeNonce != lastAppliedWipeNonce) {
             lastAppliedWipeNonce = state.sessionWipeNonce
-            clearAllWebViewSessionData()
+            GeckoEngineManager.clearAllBrowsingData()
             if (!activeTab.isStartPage) {
                 onReload()
             }
         }
     }
 
+    // System Back navigation -> GeckoSession.goBack()
     BackHandler(enabled = !state.isAppLocked && !activeTab.isStartPage && activeTab.canGoBack) {
-        val holder = webViewPool[activeTab.id]
-        if (holder != null && !holder.destroyed.get() && holder.webView.canGoBack()) {
-            holder.webView.goBack()
+        val holder = sessionPool[activeTab.id]
+        if (holder != null && !holder.closed.get() && holder.canGoBack) {
+            holder.session.goBack()
         }
     }
 
@@ -1054,81 +864,66 @@ fun BrowserScreen(
         closeFindInPage()
     }
 
-    BackHandler(enabled = !state.isAppLocked && customView != null) {
-        exitFullscreenVideo()
-    }
-
-    LaunchedEffect(surfaceBgArgb) {
-        webViewPool.values.forEach { holder ->
-            if (!holder.destroyed.get()) {
-                runCatching { holder.webView.setBackgroundColor(surfaceBgArgb) }
-            }
+    BackHandler(enabled = !state.isAppLocked && isFullscreenContent) {
+        sessionPool[activeTab.id]?.takeIf { !it.closed.get() }?.let { holder ->
+            runCatching { holder.session.exitFullScreen() }
         }
+        isFullscreenContent = false
+        currentFullscreenCallback(false)
     }
 
     suspend fun extractActivePageText(): String {
-        val holder = webViewPool[activeTab.id]?.takeIf { !it.destroyed.get() } ?: return ""
-        return suspendCancellableCoroutine { cont ->
-            holder.webView.post {
-                runCatching {
-                    holder.webView.evaluateJavascript(
-                        "(function(){return document.body ? document.body.innerText : '';})()"
-                    ) { raw ->
-                        if (cont.isActive) {
-                            cont.resume(decodeJsStringResult(raw))
-                        }
-                    }
-                }.onFailure {
-                    if (cont.isActive) cont.resume("")
-                }
+        val url = activeTab.url
+        if (!isHttpOrHttps(url)) return ""
+        val ua = activeProfile?.let { DeepMaskingScriptBuilder.effectiveUserAgent(it, state.isDesktopMode) }
+        val doc = GeckoPageContentFetcher.fetchDocument(url, ua) ?: return ""
+        return buildString {
+            if (doc.title.isNotBlank()) {
+                appendLine(doc.title)
+                appendLine()
             }
-        }
+            doc.paragraphs.forEach { appendLine(it) }
+        }.trim()
     }
 
     fun triggerReaderMode() {
-        val holder = webViewPool[activeTab.id]?.takeIf { !it.destroyed.get() } ?: return
-        runCatching {
-            holder.webView.evaluateJavascript(buildReaderModeJs(isDarkTheme)) { res ->
-                if (decodeJsStringResult(res) == "on") {
-                    onShowMessage(readerEnabledMsg)
-                }
+        val tabId = activeTab.id
+        val url = activeTab.url
+        if (!isHttpOrHttps(url)) return
+        val holder = sessionPool[tabId]?.takeIf { !it.closed.get() } ?: return
+        coroutineScope.launch {
+            val ua = activeProfile?.let { DeepMaskingScriptBuilder.effectiveUserAgent(it, state.isDesktopMode) }
+            val doc = GeckoPageContentFetcher.fetchDocument(url, ua)
+            if (doc == null || doc.paragraphs.isEmpty()) {
+                onShowMessage(readerFailedMsg)
+                return@launch
+            }
+            val html = GeckoPageContentFetcher.buildCleanArticleHtml(
+                title = doc.title.ifBlank { activeTab.title },
+                sourceUrl = url,
+                badgeLabel = "CloakWeb • Режим чтения",
+                paragraphs = doc.paragraphs,
+                isDark = isDarkTheme
+            )
+            if (!holder.closed.get()) {
+                holder.session.load(GeckoSession.Loader().data(html, "text/html"))
+                onShowMessage(readerEnabledMsg)
             }
         }
     }
 
-    suspend fun evaluateJsAsync(webView: WebView, script: String): String =
-        suspendCancellableCoroutine { cont ->
-            webView.post {
-                runCatching {
-                    webView.evaluateJavascript(script) { raw ->
-                        if (cont.isActive) {
-                            cont.resume(decodeJsStringResult(raw))
-                        }
-                    }
-                }.onFailure {
-                    if (cont.isActive) cont.resume("")
-                }
-            }
-        }
-
     fun toggleTranslateToRussian() {
         val tabId = activeTab.id
-        if (!isHttpOrHttps(activeTab.url)) return
-        val holder = webViewPool[tabId]?.takeIf { !it.destroyed.get() } ?: return
+        val url = activeTab.url
+        if (!isHttpOrHttps(url)) return
+        val holder = sessionPool[tabId]?.takeIf { !it.closed.get() } ?: return
         if (translatingTabId == tabId) return
 
         val currentlyTranslated = translatedTabs[tabId] == true
         if (currentlyTranslated) {
-            runCatching {
-                holder.webView.evaluateJavascript(PageTranslatorEngine.buildRestoreOriginalJs()) { raw ->
-                    val status = decodeJsStringResult(raw)
-                    translatedTabs[tabId] = false
-                    if (status == "reload") {
-                        runCatching { holder.webView.reload() }
-                    }
-                    onShowMessage(translateRestoredMsg)
-                }
-            }
+            translatedTabs[tabId] = false
+            runCatching { holder.session.loadUri(url) }
+            onShowMessage(translateRestoredMsg)
             return
         }
 
@@ -1136,25 +931,33 @@ fun BrowserScreen(
         onShowMessage(translateInProgressMsg)
         coroutineScope.launch {
             try {
-                val extractedRaw = evaluateJsAsync(holder.webView, PageTranslatorEngine.buildExtractTextNodesJs())
-                val segments = PageTranslatorEngine.parseExtractedSegments(extractedRaw)
-                if (segments.isEmpty()) {
+                val ua = activeProfile?.let { DeepMaskingScriptBuilder.effectiveUserAgent(it, state.isDesktopMode) }
+                val doc = GeckoPageContentFetcher.fetchDocument(url, ua)
+                if (doc == null || doc.paragraphs.isEmpty()) {
                     onShowMessage(translateEmptyMsg)
                     return@launch
+                }
+                val segments = doc.paragraphs.mapIndexed { idx, text ->
+                    TextNodeSegment(index = idx, text = text)
                 }
                 val result = PageTranslatorEngine.translateSegmentsToRussian(segments, state.settings)
                 result.onSuccess { translatedMap ->
                     if (translatedMap.isEmpty()) {
                         onShowMessage(translateEmptyMsg)
-                    } else if (!holder.destroyed.get()) {
-                        val applyScript = PageTranslatorEngine.buildApplyTranslationsJs(translatedMap)
-                        val appliedCount = evaluateJsAsync(holder.webView, applyScript).toIntOrNull() ?: 0
-                        if (appliedCount > 0) {
-                            translatedTabs[tabId] = true
-                            onShowMessage(translateDoneMsg)
-                        } else {
-                            onShowMessage(translateFailedMsg)
+                    } else if (!holder.closed.get()) {
+                        val translatedParagraphs = doc.paragraphs.mapIndexed { idx, orig ->
+                            translatedMap[idx]?.takeIf { it.isNotBlank() } ?: orig
                         }
+                        val html = GeckoPageContentFetcher.buildCleanArticleHtml(
+                            title = doc.title.ifBlank { activeTab.title },
+                            sourceUrl = url,
+                            badgeLabel = "CloakWeb • Перевод (RU)",
+                            paragraphs = translatedParagraphs,
+                            isDark = isDarkTheme
+                        )
+                        holder.session.load(GeckoSession.Loader().data(html, "text/html"))
+                        translatedTabs[tabId] = true
+                        onShowMessage(translateDoneMsg)
                     }
                 }.onFailure {
                     onShowMessage(translateFailedMsg)
@@ -1169,7 +972,7 @@ fun BrowserScreen(
 
     val addressBarAtBottom = state.settings.addressBarAtBottom
     val showPageActions = !activeTab.isStartPage && !activeTab.isSelfTest && activeTab.url.isNotBlank()
-    val showBrowserBars = barsVisible || activeTab.isStartPage || isAddressBarFocused || isFindInPageOpen
+    val showBrowserBars = !isFullscreenContent
 
     Box(
         modifier = modifier
@@ -1189,7 +992,7 @@ fun BrowserScreen(
                         isStartPage = activeTab.isStartPage,
                         isIncognito = activeTab.isIncognito,
                         isBookmarked = state.isCurrentUrlBookmarked,
-                        isDesktopMode = state.settings.desktopMode || activeProfile?.isDesktop == true,
+                        isDesktopMode = state.isDesktopMode,
                         tabCount = state.tabs.size,
                         searchEngineName = state.settings.searchEngine.displayName,
                         onAddressChange = { addressFieldValue = it },
@@ -1209,7 +1012,7 @@ fun BrowserScreen(
             }
 
             AnimatedVisibility(
-                visible = isFindInPageOpen && !activeTab.isStartPage,
+                visible = isFindInPageOpen && !activeTab.isStartPage && !isFullscreenContent,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {
@@ -1219,32 +1022,23 @@ fun BrowserScreen(
                     totalMatches = findTotalMatches,
                     onQueryChange = { newQuery ->
                         findQuery = newQuery
-                        val holder = webViewPool[activeTab.id]
-                        if (holder != null && !holder.destroyed.get()) {
-                            if (newQuery.isEmpty()) {
-                                findActiveOrdinal = 0
-                                findTotalMatches = 0
-                                runCatching { holder.webView.clearMatches() }
-                            } else {
-                                runCatching { holder.webView.findAllAsync(newQuery) }
-                            }
-                        }
+                        runFindInPage(newQuery, 0)
                     },
                     onFindPrev = {
-                        webViewPool[activeTab.id]?.takeIf { !it.destroyed.get() }?.let { holder ->
-                            runCatching { holder.webView.findNext(false) }
+                        if (findQuery.isNotEmpty()) {
+                            runFindInPage(findQuery, GeckoSession.FINDER_FIND_BACKWARDS)
                         }
                     },
                     onFindNext = {
-                        webViewPool[activeTab.id]?.takeIf { !it.destroyed.get() }?.let { holder ->
-                            runCatching { holder.webView.findNext(true) }
+                        if (findQuery.isNotEmpty()) {
+                            runFindInPage(findQuery, 0)
                         }
                     },
                     onClose = { closeFindInPage() }
                 )
             }
 
-            if (!activeTab.isStartPage && activeTab.isLoading && activeTab.progress in 1..99) {
+            if (!activeTab.isStartPage && activeTab.isLoading && activeTab.progress in 1..99 && !isFullscreenContent) {
                 LinearProgressIndicator(
                     progress = { activeTab.progress / 100f },
                     modifier = Modifier
@@ -1257,7 +1051,7 @@ fun BrowserScreen(
                     },
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                 )
-            } else {
+            } else if (!isFullscreenContent) {
                 Spacer(modifier = Modifier.height(1.dp))
             }
 
@@ -1279,6 +1073,7 @@ fun BrowserScreen(
                                 onNavigateInput(query)
                             },
                             onOpenBookmark = { url -> onNavigateInput(url) },
+                            onOpenNewTabWithUrl = onOpenNewTabWithUrl,
                             onAddBookmarkClick = { showAddBookmarkDialog = true },
                             onEditBookmark = { bookmark -> editingBookmark = bookmark },
                             onRemoveBookmark = onRemoveBookmark,
@@ -1298,15 +1093,43 @@ fun BrowserScreen(
                         )
                     }
 
-                    else -> {
-                        key(activeTab.id, poolRevision) {
-                            val holder = remember(activeTab.id, poolRevision) {
-                                getOrCreateHolder(activeTab.id, activeTab.isIncognito)
-                            }
+                    activeProfile != null -> {
+                        val holder = remember(activeTab.id, activeProfile.id, activeTab.isIncognito, poolRevision) {
+                            getOrCreateHolder(activeTab.id, activeProfile, activeTab.isIncognito)
+                        }
+                        key(activeTab.id, activeProfile.id, poolRevision) {
                             AndroidView(
-                                factory = {
-                                    (holder.webView.parent as? ViewGroup)?.removeView(holder.webView)
-                                    holder.webView
+                                factory = { ctx ->
+                                    GeckoView(ctx).apply {
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                        coverUntilFirstPaint(surfaceBgArgb)
+                                        attachedGeckoView = this
+                                        if (!holder.closed.get()) {
+                                            setSession(holder.session)
+                                        }
+                                    }
+                                },
+                                update = { view ->
+                                    attachedGeckoView = view
+                                    if (!holder.closed.get() && view.session !== holder.session) {
+                                        if (view.session != null) {
+                                            view.releaseSession()
+                                        }
+                                        view.setSession(holder.session)
+                                    }
+                                },
+                                onRelease = { view ->
+                                    runCatching {
+                                        if (view.session != null) {
+                                            view.releaseSession()
+                                        }
+                                    }
+                                    if (attachedGeckoView === view) {
+                                        attachedGeckoView = null
+                                    }
                                 },
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -1317,7 +1140,7 @@ fun BrowserScreen(
                 }
 
                 // Live address bar suggestions dropdown (Bookmarks + History + Google Suggest + .com/.ru/.ai)
-                if (isAddressBarFocused) {
+                if (isAddressBarFocused && !isFullscreenContent) {
                     AddressSuggestionsPanel(
                         query = addressFieldValue.text,
                         bookmarks = state.bookmarks,
@@ -1357,7 +1180,7 @@ fun BrowserScreen(
                                 isStartPage = activeTab.isStartPage,
                                 isIncognito = activeTab.isIncognito,
                                 isBookmarked = state.isCurrentUrlBookmarked,
-                                isDesktopMode = state.settings.desktopMode || activeProfile?.isDesktop == true,
+                                isDesktopMode = state.isDesktopMode,
                                 tabCount = state.tabs.size,
                                 searchEngineName = state.settings.searchEngine.displayName,
                                 onAddressChange = { addressFieldValue = it },
@@ -1384,7 +1207,7 @@ fun BrowserScreen(
                         isIncognito = activeTab.isIncognito,
                         showPageActions = showPageActions,
                         isBookmarked = state.isCurrentUrlBookmarked,
-                        isDesktopMode = state.settings.desktopMode || activeProfile?.isDesktop == true,
+                        isDesktopMode = state.isDesktopMode,
                         isPageTranslated = translatedTabs[activeTab.id] == true,
                         isPageTranslating = translatingTabId == activeTab.id,
                         tabCount = state.tabs.size,
@@ -1392,15 +1215,15 @@ fun BrowserScreen(
                         appLockEnabled = state.settings.appLockEnabled,
                         activeProfile = activeProfile,
                         onBack = {
-                            val holder = webViewPool[activeTab.id]
-                            if (holder != null && !holder.destroyed.get() && holder.webView.canGoBack()) {
-                                holder.webView.goBack()
+                            val holder = sessionPool[activeTab.id]
+                            if (holder != null && !holder.closed.get() && holder.canGoBack) {
+                                holder.session.goBack()
                             }
                         },
                         onForward = {
-                            val holder = webViewPool[activeTab.id]
-                            if (holder != null && !holder.destroyed.get() && holder.webView.canGoForward()) {
-                                holder.webView.goForward()
+                            val holder = sessionPool[activeTab.id]
+                            if (holder != null && !holder.closed.get() && holder.canGoForward) {
+                                holder.session.goForward()
                             }
                         },
                         onHome = onOpenStartPage,
@@ -1413,45 +1236,28 @@ fun BrowserScreen(
                         onOpenSettingsTab = onOpenSettings,
                         onToggleTranslateRu = { toggleTranslateToRussian() },
                         onToggleReaderMode = { triggerReaderMode() },
-                        onFindInPage = {
-                            barsVisible = true
-                            isFindInPageOpen = true
-                        },
+                        onFindInPage = { isFindInPageOpen = true },
                         onSharePage = { shareUrl(activeTab.url, activeTab.title) },
                         onNewTab = onNewTab,
                         onNewIncognitoTab = onNewIncognitoTab,
-                        onToggleDesktopMode = { onDesktopModeToggle(!state.settings.desktopMode) },
+                        onToggleDesktopMode = { onDesktopModeToggle(!state.isDesktopMode) },
                         onLockApp = onLockApp
                     )
                 }
             }
         }
-
-        // Fullscreen video overlay (onShowCustomView)
-        val activeFullscreenView = customView
-        if (activeFullscreenView != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .testTag("fullscreen_video_container")
-            ) {
-                AndroidView(
-                    factory = {
-                        (activeFullscreenView.parent as? ViewGroup)?.removeView(activeFullscreenView)
-                        activeFullscreenView.layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        activeFullscreenView
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
     }
 
-    // Long-press link / image context menu
+    // JavaScript alert / confirm / prompt dialogs from GeckoSession.PromptDelegate
+    val activePrompt = pendingPrompt
+    if (activePrompt != null) {
+        GeckoPromptDialog(
+            pending = activePrompt,
+            onConsumed = { pendingPrompt = null }
+        )
+    }
+
+    // Long-press link / image context menu from GeckoSession.ContentDelegate.onContextMenu
     val currentTarget = contextMenuTarget
     if (currentTarget != null) {
         WebContextMenuDialog(
@@ -1463,7 +1269,9 @@ fun BrowserScreen(
                 onShowMessage(linkCopiedMsg)
             },
             onDownload = { url ->
-                val ua = webViewPool[activeTab.id]?.takeIf { !it.destroyed.get() }?.webView?.settings?.userAgentString
+                val ua = activeProfile?.let {
+                    DeepMaskingScriptBuilder.effectiveUserAgent(it, state.isDesktopMode)
+                }
                 enqueueSystemDownload(url, ua, null, if (currentTarget.isImage) "image/*" else null)
             },
             onShare = { url -> shareUrl(url) },
@@ -1475,8 +1283,13 @@ fun BrowserScreen(
     if (showAiSheet) {
         AiAssistantSheet(
             activeTab = activeTab,
+            activeProfile = activeProfile,
             settings = state.settings,
             onExtractPageText = { extractActivePageText() },
+            onOpenSearchQuery = { query ->
+                focusManager.clearFocus()
+                onNavigateInput(query)
+            },
             onOpenSettings = onOpenSettings,
             onShowMessage = onShowMessage,
             onDismiss = { showAiSheet = false }

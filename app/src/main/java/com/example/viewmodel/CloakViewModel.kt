@@ -2,11 +2,10 @@ package com.example.viewmodel
 
 import android.app.Application
 import android.net.Uri
-import android.webkit.CookieManager
-import android.webkit.WebStorage
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AiModelOption
+import com.example.data.AiProvider
 import com.example.data.AndroidProfileGenerator
 import com.example.data.AppAccentColor
 import com.example.data.AppLockCrypto
@@ -18,6 +17,7 @@ import com.example.data.BrowserSettings
 import com.example.data.BrowserTab
 import com.example.data.DeviceCategoryFilter
 import com.example.data.DeviceProfile
+import com.example.data.GeckoEngineManager
 import com.example.data.GeminiApiClient
 import com.example.data.HistoryEntry
 import com.example.data.IpGeoService
@@ -27,8 +27,11 @@ import com.example.data.ProfileStore
 import com.example.data.ProxyHelper
 import com.example.data.SearchEngine
 import com.example.data.StartPageWallpaper
+import com.example.data.StartWidgetType
+import com.example.data.StartWidgetsService
 import com.example.data.ToolbarButtonType
 import com.example.data.UiScaleMode
+import com.example.data.WallpaperService
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,7 +62,7 @@ data class CloakUiState(
     val activeTabId: String = "",
     val bookmarks: List<BookmarkItem> = emptyList(),
     val history: List<HistoryEntry> = emptyList(),
-    val documentStartSupported: Boolean = false,
+    val documentStartSupported: Boolean = true,
     val proxyOverrideSupported: Boolean = ProxyHelper.isSupported(),
     val isDetectingIp: Boolean = false,
     val isAppLocked: Boolean = false,
@@ -76,6 +79,9 @@ data class CloakUiState(
 
     val activeTab: BrowserTab
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
+
+    val isDesktopMode: Boolean
+        get() = settings.desktopMode
 
     val isCurrentUrlBookmarked: Boolean
         get() {
@@ -120,16 +126,20 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                     ?.takeIf { id -> persisted.profiles.any { it.id == id } }
                     ?: persisted.profiles.first().id
                 val active = persisted.profiles.first { it.id == validActiveId }
+                val syncedSettings = persisted.settings.copy(desktopMode = active.isDesktop)
                 ProxyHelper.applyProfileProxy(active.proxyAddress)
                 _uiState.update {
                     it.copy(
                         profiles = persisted.profiles,
                         activeProfileId = validActiveId,
-                        settings = persisted.settings,
+                        settings = syncedSettings,
                         bookmarks = bookmarks,
                         history = persisted.history,
                         isAppLocked = shouldLockOnStart
                     )
+                }
+                if (syncedSettings.desktopMode != persisted.settings.desktopMode) {
+                    profileStore.saveSettings(syncedSettings)
                 }
             } else {
                 val webRtcDefault = persisted.settings.defaultWebRtcProtection
@@ -155,22 +165,49 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(layers = it.layers.copy(webRtcProtection = webRtcDefault))
                 }
                 val initialList = listOf(initialDe, initialUsDesktop, initialGbIos)
+                val syncedSettings = persisted.settings.copy(desktopMode = initialDe.isDesktop)
                 ProxyHelper.applyProfileProxy(initialDe.proxyAddress)
                 _uiState.update {
                     it.copy(
                         profiles = initialList,
                         activeProfileId = initialDe.id,
-                        settings = persisted.settings,
+                        settings = syncedSettings,
                         bookmarks = bookmarks,
                         history = persisted.history,
                         isAppLocked = shouldLockOnStart
                     )
                 }
                 profileStore.saveProfiles(initialList, initialDe.id)
+                profileStore.saveSettings(syncedSettings)
             }
 
             if (persisted.settings.autoDetectCountryOnLaunch) {
                 detectAndSyncActiveProfileWithIp()
+            }
+
+            if (persisted.settings.startPageWallpaper == StartPageWallpaper.BING_DAILY &&
+                persisted.settings.bingAutoUpdateDaily &&
+                persisted.settings.bingLastUpdatedDay != WallpaperService.todayDayKey()
+            ) {
+                refreshDailyBingWallpaperSilently()
+            }
+        }
+    }
+
+    private fun refreshDailyBingWallpaperSilently() {
+        viewModelScope.launch {
+            val today = WallpaperService.todayDayKey()
+            WallpaperService.fetchBingWallpapers().onSuccess { items ->
+                val latest = items.firstOrNull() ?: return@onSuccess
+                val current = _uiState.value.settings
+                if (current.startPageWallpaper == StartPageWallpaper.BING_DAILY) {
+                    updateSettings {
+                        it.copy(
+                            wallpaperImageUrl = latest.fullUrl,
+                            bingLastUpdatedDay = today
+                        )
+                    }
+                }
             }
         }
     }
@@ -492,15 +529,12 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedBrowserFilter = filter) }
     }
 
-    private fun wipeGlobalWebViewStorage() {
-        runCatching {
-            CookieManager.getInstance().apply {
-                removeAllCookies(null)
-                removeSessionCookies(null)
-                flush()
-            }
-            WebStorage.getInstance().deleteAllData()
-        }
+    private fun wipeAllEngineStorage() {
+        GeckoEngineManager.clearAllBrowsingData()
+    }
+
+    private fun wipeProfileContainerStorage(profileId: String) {
+        GeckoEngineManager.clearProfileContainerData(profileId)
     }
 
     fun generateAndActivateProfile(countryCode: String? = _uiState.value.selectedCountryCode) {
@@ -514,37 +548,50 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         val newProfile = generated.copy(
             layers = generated.layers.copy(webRtcProtection = currentSettings.defaultWebRtcProtection)
         )
-        wipeGlobalWebViewStorage()
+        val syncedSettings = currentSettings.copy(desktopMode = newProfile.isDesktop)
+        GeckoEngineManager.syncRuntimeSettings(syncedSettings, newProfile)
+        GeckoEngineManager.updatePrivacyConfigForNextLaunch(
+            getApplication(),
+            newProfile,
+            syncedSettings.defaultWebRtcProtection
+        )
         ProxyHelper.applyProfileProxy(newProfile.proxyAddress)
         _uiState.update { state ->
             val updated = listOf(newProfile) + state.profiles.take(19)
             state.copy(
                 profiles = updated,
                 activeProfileId = newProfile.id,
+                settings = syncedSettings,
                 profileSyncNonce = state.profileSyncNonce + 1L,
-                sessionWipeNonce = state.sessionWipeNonce + 1L,
-                snackbarMessage = "Создан профиль: ${newProfile.locale.flag} ${newProfile.label} (${newProfile.browserFamily.displayName})"
+                snackbarMessage = "Создан контейнер: ${newProfile.locale.flag} ${newProfile.label} (${newProfile.browserFamily.displayName})"
             )
         }
         persistProfiles()
+        viewModelScope.launch { profileStore.saveSettings(syncedSettings) }
     }
 
     fun activateProfile(profileId: String) {
         val target = _uiState.value.profiles.firstOrNull { it.id == profileId } ?: return
-        val switching = target.id != _uiState.value.activeProfileId
-        if (switching) {
-            wipeGlobalWebViewStorage()
-        }
+        val syncedSettings = _uiState.value.settings.copy(desktopMode = target.isDesktop)
+        // GeckoView isolates cookies, cache and localStorage per profile via contextId(profile.id),
+        // so switching profiles preserves every container cleanly without wiping other profiles.
+        GeckoEngineManager.syncRuntimeSettings(syncedSettings, target)
+        GeckoEngineManager.updatePrivacyConfigForNextLaunch(
+            getApplication(),
+            target,
+            syncedSettings.defaultWebRtcProtection
+        )
         ProxyHelper.applyProfileProxy(target.proxyAddress)
         _uiState.update { state ->
             state.copy(
                 activeProfileId = target.id,
+                settings = syncedSettings,
                 profileSyncNonce = state.profileSyncNonce + 1L,
-                sessionWipeNonce = if (switching) state.sessionWipeNonce + 1L else state.sessionWipeNonce,
-                snackbarMessage = "Активен профиль: ${target.locale.flag} ${target.label} (${target.browserFamily.displayName})"
+                snackbarMessage = "Активен контейнер: ${target.locale.flag} ${target.label} (${target.browserFamily.displayName})"
             )
         }
         persistProfiles()
+        viewModelScope.launch { profileStore.saveSettings(syncedSettings) }
     }
 
     fun regenerateProfile(profileId: String) {
@@ -566,23 +613,31 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
             layers = existing.layers,
             proxyAddress = existing.proxyAddress
         )
-        if (profileId == snapshot.activeProfileId) {
-            wipeGlobalWebViewStorage()
+        val isActive = profileId == snapshot.activeProfileId
+        val syncedSettings = if (isActive) {
+            snapshot.settings.copy(desktopMode = regenerated.isDesktop)
+        } else {
+            snapshot.settings
+        }
+        if (snapshot.settings.autoWipeOnProfileSwitch) {
+            wipeProfileContainerStorage(profileId)
+        }
+        if (isActive) {
+            GeckoEngineManager.syncRuntimeSettings(syncedSettings, regenerated)
         }
         _uiState.update { state ->
             val updated = state.profiles.map { if (it.id == profileId) regenerated else it }
             state.copy(
                 profiles = updated,
+                settings = syncedSettings,
                 profileSyncNonce = state.profileSyncNonce + 1L,
-                sessionWipeNonce = if (profileId == state.activeProfileId) {
-                    state.sessionWipeNonce + 1L
-                } else {
-                    state.sessionWipeNonce
-                },
                 snackbarMessage = "Профиль обновлён: ${regenerated.label} (${regenerated.browserFamily.displayName})"
             )
         }
         persistProfiles()
+        if (isActive) {
+            viewModelScope.launch { profileStore.saveSettings(syncedSettings) }
+        }
     }
 
     fun updateProfileProxy(profileId: String, rawProxy: String): Boolean {
@@ -615,21 +670,33 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val remaining = current.filterNot { it.id == profileId }
-        val nextActiveId = if (_uiState.value.activeProfileId == profileId) {
+        val activeChanged = _uiState.value.activeProfileId == profileId
+        val nextActiveId = if (activeChanged) {
             remaining.first().id
         } else {
             _uiState.value.activeProfileId
         }
         val nextActive = remaining.first { it.id == nextActiveId }
+        val syncedSettings = if (activeChanged) {
+            _uiState.value.settings.copy(desktopMode = nextActive.isDesktop)
+        } else {
+            _uiState.value.settings
+        }
+        wipeProfileContainerStorage(profileId)
         ProxyHelper.applyProfileProxy(nextActive.proxyAddress)
+        GeckoEngineManager.syncRuntimeSettings(syncedSettings, nextActive)
         _uiState.update { state ->
             state.copy(
                 profiles = remaining,
                 activeProfileId = nextActiveId,
+                settings = syncedSettings,
                 profileSyncNonce = state.profileSyncNonce + 1L
             )
         }
         persistProfiles()
+        if (activeChanged) {
+            viewModelScope.launch { profileStore.saveSettings(syncedSettings) }
+        }
     }
 
     fun detectAndSyncActiveProfileWithIp() {
@@ -646,7 +713,8 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                     deviceCategoryFilter = snapshot.selectedDeviceCategoryFilter,
                     browserFilter = snapshot.selectedBrowserFilter
                 )
-                wipeGlobalWebViewStorage()
+                val syncedSettings = snapshot.settings.copy(desktopMode = synced.isDesktop)
+                GeckoEngineManager.syncRuntimeSettings(syncedSettings, synced)
                 _uiState.update { state ->
                     val updatedList = if (currentActive != null) {
                         state.profiles.map { if (it.id == currentActive.id) synced else it }
@@ -656,14 +724,15 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                     state.copy(
                         profiles = updatedList,
                         activeProfileId = synced.id,
+                        settings = syncedSettings,
                         selectedCountryCode = synced.locale.countryCode,
                         isDetectingIp = false,
                         profileSyncNonce = state.profileSyncNonce + 1L,
-                        sessionWipeNonce = state.sessionWipeNonce + 1L,
                         snackbarMessage = "Профиль синхронизирован: ${synced.locale.flag} ${synced.locale.countryName} (${geo.ip}) • ${synced.locale.timezone}"
                     )
                 }
                 persistProfiles()
+                profileStore.saveSettings(syncedSettings)
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
@@ -753,6 +822,10 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings { it.copy(aiEnabled = enabled) }
     }
 
+    fun setAiProvider(provider: AiProvider) {
+        updateSettings { it.copy(aiProvider = provider) }
+    }
+
     fun setGeminiApiKey(key: String) {
         updateSettings { it.copy(geminiApiKey = key.trim()) }
     }
@@ -765,6 +838,21 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         val normalized = GeminiApiClient.normalizeBaseUrl(rawUrl) ?: return false
         updateSettings { it.copy(aiBaseUrl = normalized) }
         return true
+    }
+
+    fun setOpenAiBaseUrl(rawUrl: String): Boolean {
+        val normalized = GeminiApiClient.normalizeBaseUrl(rawUrl) ?: return false
+        updateSettings { it.copy(openAiBaseUrl = normalized) }
+        return true
+    }
+
+    fun setOpenAiApiKey(key: String) {
+        updateSettings { it.copy(openAiApiKey = key.trim()) }
+    }
+
+    fun setOpenAiModel(model: String) {
+        val clean = model.trim().ifBlank { AiModelOption.DEFAULT_OPENAI_MODEL }
+        updateSettings { it.copy(openAiModel = clean) }
     }
 
     // ---- Backup Export & Import ----
@@ -894,6 +982,35 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings { it.copy(startPageWallpaper = wallpaper) }
     }
 
+    fun selectBingWallpaper(imageUrl: String) {
+        val cleanUrl = imageUrl.trim()
+        if (cleanUrl.isBlank()) return
+        updateSettings {
+            it.copy(
+                startPageWallpaper = StartPageWallpaper.BING_DAILY,
+                wallpaperImageUrl = cleanUrl,
+                bingLastUpdatedDay = WallpaperService.todayDayKey()
+            )
+        }
+        _uiState.update { it.copy(snackbarMessage = "Установлены обои Bing Фото дня") }
+    }
+
+    fun setBingAutoUpdateDaily(enabled: Boolean) {
+        updateSettings { it.copy(bingAutoUpdateDaily = enabled) }
+    }
+
+    fun selectPicsumWallpaper(imageUrl: String) {
+        val cleanUrl = imageUrl.trim()
+        if (cleanUrl.isBlank()) return
+        updateSettings {
+            it.copy(
+                startPageWallpaper = StartPageWallpaper.PICSUM_RANDOM,
+                wallpaperImageUrl = cleanUrl
+            )
+        }
+        _uiState.update { it.copy(snackbarMessage = "Установлены случайные HD-обои") }
+    }
+
     fun setCustomWallpaperFromFile(filePath: String) {
         val oldPath = _uiState.value.settings.customWallpaperPath
         if (oldPath.isNotBlank() && oldPath != filePath) {
@@ -923,12 +1040,55 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setWallpaperDimAlpha(alpha: Float) {
-        val clamped = alpha.coerceIn(0f, 0.85f)
+        val clamped = alpha.coerceIn(0f, 0.80f)
         updateSettings { it.copy(wallpaperDimAlpha = clamped) }
     }
 
+    fun setCardGlassAlpha(alpha: Float) {
+        val clamped = alpha.coerceIn(0.18f, 0.92f)
+        updateSettings { it.copy(cardGlassAlpha = clamped) }
+    }
+
+    fun setCardGlassBlur(blur: Float) {
+        val clamped = blur.coerceIn(0f, 1f)
+        updateSettings { it.copy(cardGlassBlur = clamped) }
+    }
+
     fun setShowStartClockWidget(show: Boolean) {
-        updateSettings { it.copy(showStartClockWidget = show) }
+        updateSettings {
+            it.copy(
+                showStartClockWidget = show,
+                startWidgets = it.startWidgets.withToggle(StartWidgetType.CLOCK, show)
+            )
+        }
+    }
+
+    fun toggleStartWidget(type: StartWidgetType, enabled: Boolean) {
+        updateSettings {
+            val nextWidgets = it.startWidgets.withToggle(type, enabled)
+            it.copy(
+                startWidgets = nextWidgets,
+                showStartClockWidget = if (type == StartWidgetType.CLOCK) enabled else it.showStartClockWidget
+            )
+        }
+    }
+
+    fun moveStartWidget(type: StartWidgetType, delta: Int) {
+        updateSettings { it.copy(startWidgets = it.startWidgets.move(type, delta)) }
+    }
+
+    fun setWeatherCity(city: String) {
+        updateSettings {
+            it.copy(startWidgets = it.startWidgets.normalized().copy(weatherCity = city.trim()))
+        }
+    }
+
+    fun setNewsRssUrl(rawUrl: String): Boolean {
+        val normalized = StartWidgetsService.normalizeRssUrl(rawUrl) ?: return false
+        updateSettings {
+            it.copy(startWidgets = it.startWidgets.normalized().copy(newsRssUrl = normalized))
+        }
+        return true
     }
 
     fun setHideBottomNavOnWebPages(hide: Boolean) {
@@ -943,7 +1103,19 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDesktopMode(enabled: Boolean) {
         updateSettings { it.copy(desktopMode = enabled) }
-        _uiState.update { it.copy(profileSyncNonce = it.profileSyncNonce + 1L) }
+        _uiState.update { state ->
+            val activeId = state.activeTab.id
+            state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == activeId && !tab.isStartPage) {
+                        tab.copy(reloadNonce = tab.reloadNonce + 1L)
+                    } else {
+                        tab
+                    }
+                },
+                profileSyncNonce = state.profileSyncNonce + 1L
+            )
+        }
     }
 
     fun setAdBlockEnabled(enabled: Boolean) {
@@ -973,7 +1145,7 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun requestSessionWipe() {
-        wipeGlobalWebViewStorage()
+        wipeAllEngineStorage()
         _uiState.update {
             it.copy(
                 sessionWipeNonce = it.sessionWipeNonce + 1L,
@@ -1018,6 +1190,7 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
     private fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
         val updated = transform(_uiState.value.settings)
         _uiState.update { it.copy(settings = updated) }
+        GeckoEngineManager.syncRuntimeSettings(updated, _uiState.value.activeProfile)
         viewModelScope.launch {
             profileStore.saveSettings(updated)
         }
@@ -1035,6 +1208,11 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         persistProfiles()
+        GeckoEngineManager.updatePrivacyConfigForNextLaunch(
+            getApplication(),
+            _uiState.value.activeProfile,
+            _uiState.value.settings.defaultWebRtcProtection
+        )
     }
 
     private fun persistProfiles() {
@@ -1069,6 +1247,9 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
             if (cleaned.isEmpty() || cleaned.contains('\n') || cleaned.contains('\r')) return null
 
             val lower = cleaned.lowercase()
+            if (lower == "about:config" || lower == "about:about" || lower == "about:support") {
+                return lower
+            }
             val colonIdx = lower.indexOf(':')
             if (colonIdx > 0) {
                 val scheme = lower.substring(0, colonIdx)

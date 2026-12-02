@@ -4,8 +4,6 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
-import android.webkit.ValueCallback
-import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -75,6 +73,7 @@ import com.example.ui.screens.ProfilePassportSheet
 import com.example.ui.screens.ProfilesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TabSwitcherSheet
+import com.example.ui.screens.WallpaperGalleryScreen
 import com.example.ui.theme.CloakWebTheme
 import com.example.ui.theme.isCloakDarkTheme
 import com.example.viewmodel.CloakUiState
@@ -87,18 +86,36 @@ import java.io.File
 const val ROUTE_BROWSER = "browser"
 const val ROUTE_PROFILES = "profiles"
 const val ROUTE_SETTINGS = "settings"
+const val ROUTE_WALLPAPER_GALLERY = "wallpaper_gallery"
 
 class MainActivity : FragmentActivity() {
 
-    private var activeFileCallback: ValueCallback<Array<Uri>>? = null
+    private var activeFileCallback: ((Array<Uri>?) -> Unit)? = null
+    private var activeFileAllowMultiple: Boolean = true
 
     private val pickImagesLauncher = registerForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(10)
     ) { uris ->
         val callback = activeFileCallback
+        val allowMulti = activeFileAllowMultiple
         activeFileCallback = null
         runCatching {
-            callback?.onReceiveValue(if (uris.isNotEmpty()) uris.toTypedArray() else null)
+            val selected = when {
+                uris.isEmpty() -> null
+                allowMulti -> uris.toTypedArray()
+                else -> arrayOf(uris.first())
+            }
+            callback?.invoke(selected)
+        }
+    }
+
+    private val pickSingleImageLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val callback = activeFileCallback
+        activeFileCallback = null
+        runCatching {
+            callback?.invoke(uri?.let { arrayOf(it) })
         }
     }
 
@@ -106,9 +123,15 @@ class MainActivity : FragmentActivity() {
         ActivityResultContracts.GetMultipleContents()
     ) { uris ->
         val callback = activeFileCallback
+        val allowMulti = activeFileAllowMultiple
         activeFileCallback = null
         runCatching {
-            callback?.onReceiveValue(if (uris.isNotEmpty()) uris.toTypedArray() else null)
+            val selected = when {
+                uris.isEmpty() -> null
+                allowMulti -> uris.toTypedArray()
+                else -> arrayOf(uris.first())
+            }
+            callback?.invoke(selected)
         }
     }
 
@@ -135,12 +158,13 @@ class MainActivity : FragmentActivity() {
     }
 
     fun openWebFileChooser(
-        callback: ValueCallback<Array<Uri>>?,
-        acceptTypes: Array<String>?
+        acceptTypes: Array<String>?,
+        allowMultiple: Boolean = true,
+        onResult: (Array<Uri>?) -> Unit
     ) {
-        runCatching { activeFileCallback?.onReceiveValue(null) }
-        activeFileCallback = callback
-        if (callback == null) return
+        runCatching { activeFileCallback?.invoke(null) }
+        activeFileCallback = onResult
+        activeFileAllowMultiple = allowMultiple
 
         val cleanedTypes = acceptTypes
             ?.flatMap { it.split(',') }
@@ -148,15 +172,20 @@ class MainActivity : FragmentActivity() {
             ?.filter { it.isNotEmpty() }
             .orEmpty()
 
-        val useImagePicker = cleanedTypes.isEmpty() ||
-            (cleanedTypes.size == 1 && cleanedTypes.first() == "*/*") ||
-            cleanedTypes.any { it.contains("image") }
+        val useImagePicker = cleanedTypes.isNotEmpty() &&
+            cleanedTypes.all { it.startsWith("image/") || it == "image/*" }
 
         try {
             if (useImagePicker) {
-                pickImagesLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
+                if (allowMultiple) {
+                    pickImagesLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                } else {
+                    pickSingleImageLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }
             } else {
                 pickAnyFileLauncher.launch("*/*")
             }
@@ -166,7 +195,7 @@ class MainActivity : FragmentActivity() {
                     pickAnyFileLauncher.launch("*/*")
                     return
                 } catch (fallbackEx: Exception) {
-                    runCatching { activeFileCallback?.onReceiveValue(null) }
+                    runCatching { activeFileCallback?.invoke(null) }
                     activeFileCallback = null
                     Toast.makeText(
                         this,
@@ -176,7 +205,7 @@ class MainActivity : FragmentActivity() {
                     return
                 }
             }
-            runCatching { activeFileCallback?.onReceiveValue(null) }
+            runCatching { activeFileCallback?.invoke(null) }
             activeFileCallback = null
             Toast.makeText(
                 this,
@@ -188,7 +217,6 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        runCatching { WebView.setWebContentsDebuggingEnabled(false) }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
@@ -228,7 +256,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
-        runCatching { activeFileCallback?.onReceiveValue(null) }
+        runCatching { activeFileCallback?.invoke(null) }
         activeFileCallback = null
         wallpaperCallback = null
         super.onDestroy()
@@ -341,9 +369,43 @@ private fun CloakWebApp(
     val wallpaperErrorText = stringResource(R.string.settings_wallpaper_error)
     var isFullscreenVideo by remember { mutableStateOf(false) }
 
-    val hideBottomNav = currentRoute == ROUTE_BROWSER &&
-        !state.activeTab.isStartPage &&
-        state.settings.hideBottomNavOnWebPages
+    val hideBottomNav = currentRoute == ROUTE_WALLPAPER_GALLERY ||
+        (currentRoute == ROUTE_BROWSER &&
+            !state.activeTab.isStartPage &&
+            state.settings.hideBottomNavOnWebPages)
+
+    val launchCustomWallpaperPicker: () -> Unit = {
+        val activity = context as? MainActivity
+        if (activity == null) {
+            viewModel.showMessage(wallpaperErrorText)
+        } else {
+            onExternalActivityLaunch()
+            activity.openWallpaperPicker { uri ->
+                if (uri == null) return@openWallpaperPicker
+                scope.launch {
+                    val savedPath = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val dest = File(
+                                context.filesDir,
+                                "start_wallpaper_${System.currentTimeMillis()}.jpg"
+                            )
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                dest.outputStream().use { output ->
+                                    input.copyTo(output)
+                                }
+                            } ?: return@runCatching null
+                            dest.absolutePath
+                        }.getOrNull()
+                    }
+                    if (!savedPath.isNullOrBlank()) {
+                        viewModel.setCustomWallpaperFromFile(savedPath)
+                    } else {
+                        viewModel.showMessage(wallpaperErrorText)
+                    }
+                }
+            }
+        }
+    }
 
     LaunchedEffect(isFullscreenVideo) {
         onFullscreenSystemBars(isFullscreenVideo)
@@ -526,42 +588,15 @@ private fun CloakWebApp(
                             onThemeModeChange = viewModel::setThemeMode,
                             onAccentColorChange = viewModel::setAccentColor,
                             onUiScaleChange = viewModel::setUiScale,
-                            onWallpaperChange = viewModel::setStartPageWallpaper,
-                            onPickCustomWallpaper = {
-                                val activity = context as? MainActivity
-                                if (activity == null) {
-                                    viewModel.showMessage(wallpaperErrorText)
-                                } else {
-                                    onExternalActivityLaunch()
-                                    activity.openWallpaperPicker { uri ->
-                                        if (uri == null) return@openWallpaperPicker
-                                        scope.launch {
-                                            val savedPath = withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    val dest = File(
-                                                        context.filesDir,
-                                                        "start_wallpaper_${System.currentTimeMillis()}.jpg"
-                                                    )
-                                                    context.contentResolver.openInputStream(uri)?.use { input ->
-                                                        dest.outputStream().use { output ->
-                                                            input.copyTo(output)
-                                                        }
-                                                    } ?: return@runCatching null
-                                                    dest.absolutePath
-                                                }.getOrNull()
-                                            }
-                                            if (!savedPath.isNullOrBlank()) {
-                                                viewModel.setCustomWallpaperFromFile(savedPath)
-                                            } else {
-                                                viewModel.showMessage(wallpaperErrorText)
-                                            }
-                                        }
-                                    }
+                            onOpenWallpaperGallery = {
+                                navController.navigate(ROUTE_WALLPAPER_GALLERY) {
+                                    launchSingleTop = true
                                 }
                             },
-                            onClearCustomWallpaper = viewModel::clearCustomWallpaper,
-                            onWallpaperDimChange = viewModel::setWallpaperDimAlpha,
-                            onShowStartClockChange = viewModel::setShowStartClockWidget,
+                            onToggleStartWidget = viewModel::toggleStartWidget,
+                            onMoveStartWidget = viewModel::moveStartWidget,
+                            onWeatherCityChange = viewModel::setWeatherCity,
+                            onNewsRssUrlChange = viewModel::setNewsRssUrl,
                             onAddressBarBottomChange = viewModel::setAddressBarAtBottom,
                             onHideBottomNavOnWebChange = viewModel::setHideBottomNavOnWebPages,
                             onToggleToolbarButton = viewModel::toggleToolbarButton,
@@ -573,9 +608,13 @@ private fun CloakWebApp(
                             onDisableAppLock = viewModel::disableAppLock,
                             onBiometricLockChange = viewModel::setAppLockBiometricEnabled,
                             onAiEnabledChange = viewModel::setAiEnabled,
+                            onAiProviderChange = viewModel::setAiProvider,
                             onGeminiApiKeyChange = viewModel::setGeminiApiKey,
                             onAiModelChange = viewModel::setAiModel,
                             onAiBaseUrlChange = viewModel::setAiBaseUrl,
+                            onOpenAiBaseUrlChange = viewModel::setOpenAiBaseUrl,
+                            onOpenAiApiKeyChange = viewModel::setOpenAiApiKey,
+                            onOpenAiModelChange = viewModel::setOpenAiModel,
                             onBuildBackupJson = viewModel::buildBackupJson,
                             onImportBackupJson = viewModel::importBackupJson,
                             onSearchEngineChange = viewModel::setSearchEngine,
@@ -598,6 +637,22 @@ private fun CloakWebApp(
                             },
                             onShowMessage = viewModel::showMessage,
                             onExternalActivityLaunch = onExternalActivityLaunch
+                        )
+                    }
+
+                    composable(ROUTE_WALLPAPER_GALLERY) {
+                        WallpaperGalleryScreen(
+                            settings = state.settings,
+                            onSelectGradientOrSolid = viewModel::setStartPageWallpaper,
+                            onSelectBingWallpaper = viewModel::selectBingWallpaper,
+                            onToggleBingDailyAuto = viewModel::setBingAutoUpdateDaily,
+                            onSelectPicsumWallpaper = viewModel::selectPicsumWallpaper,
+                            onPickCustomWallpaper = launchCustomWallpaperPicker,
+                            onClearCustomWallpaper = viewModel::clearCustomWallpaper,
+                            onWallpaperDimChange = viewModel::setWallpaperDimAlpha,
+                            onCardGlassAlphaChange = viewModel::setCardGlassAlpha,
+                            onCardGlassBlurChange = viewModel::setCardGlassBlur,
+                            onBack = { navController.popBackStack() }
                         )
                     }
                 }

@@ -36,8 +36,14 @@ class ProfileStore(private val context: Context) {
     private val uiScaleKey = stringPreferencesKey("settings_ui_scale")
     private val startWallpaperKey = stringPreferencesKey("settings_start_wallpaper")
     private val customWallpaperPathKey = stringPreferencesKey("settings_custom_wallpaper_path")
+    private val wallpaperImageUrlKey = stringPreferencesKey("settings_wallpaper_image_url")
+    private val bingAutoUpdateDailyKey = booleanPreferencesKey("settings_bing_auto_update_daily")
+    private val bingLastUpdatedDayKey = stringPreferencesKey("settings_bing_last_updated_day")
     private val wallpaperDimAlphaKey = floatPreferencesKey("settings_wallpaper_dim_alpha")
+    private val cardGlassAlphaKey = floatPreferencesKey("settings_card_glass_alpha")
+    private val cardGlassBlurKey = floatPreferencesKey("settings_card_glass_blur")
     private val showStartClockKey = booleanPreferencesKey("settings_show_start_clock")
+    private val startWidgetsKey = stringPreferencesKey("settings_start_widgets_json")
     private val addressBarBottomKey = booleanPreferencesKey("settings_address_bar_bottom")
     private val hideBottomNavWebKey = booleanPreferencesKey("settings_hide_bottom_nav_web")
     private val toolbarButtonsKey = stringPreferencesKey("settings_toolbar_buttons_json")
@@ -57,9 +63,13 @@ class ProfileStore(private val context: Context) {
     private val blockThirdPartyCookiesKey = booleanPreferencesKey("settings_block_3p_cookies")
     private val defaultWebRtcKey = booleanPreferencesKey("settings_default_webrtc")
     private val aiEnabledKey = booleanPreferencesKey("settings_ai_enabled")
+    private val aiProviderKey = stringPreferencesKey("settings_ai_provider")
     private val geminiApiKeyKey = stringPreferencesKey("settings_gemini_api_key")
     private val aiModelKey = stringPreferencesKey("settings_ai_model")
     private val aiBaseUrlKey = stringPreferencesKey("settings_ai_base_url")
+    private val openAiBaseUrlKey = stringPreferencesKey("settings_openai_base_url")
+    private val openAiApiKeyKey = stringPreferencesKey("settings_openai_api_key")
+    private val openAiModelKey = stringPreferencesKey("settings_openai_model")
 
     suspend fun loadState(): PersistedCloakState {
         val prefs = context.cloakDataStore.data.first()
@@ -67,14 +77,27 @@ class ProfileStore(private val context: Context) {
             runCatching { ToolbarButtonConfig.fromJson(JSONObject(raw)) }.getOrNull()
         } ?: ToolbarButtonConfig()
 
+        val parsedWidgets = prefs[startWidgetsKey]?.let { raw ->
+            runCatching { StartWidgetsConfig.fromJson(JSONObject(raw)) }.getOrNull()
+        } ?: StartWidgetsConfig().withToggle(
+            StartWidgetType.CLOCK,
+            prefs[showStartClockKey] ?: true
+        )
+
         val settings = BrowserSettings(
             themeMode = AppThemeMode.fromId(prefs[themeModeKey]),
             accentColor = AppAccentColor.fromId(prefs[accentColorKey]),
             uiScale = UiScaleMode.fromId(prefs[uiScaleKey]),
             startPageWallpaper = StartPageWallpaper.fromId(prefs[startWallpaperKey]),
             customWallpaperPath = prefs[customWallpaperPathKey] ?: "",
-            wallpaperDimAlpha = (prefs[wallpaperDimAlphaKey] ?: 0.45f).coerceIn(0f, 0.85f),
-            showStartClockWidget = prefs[showStartClockKey] ?: true,
+            wallpaperImageUrl = prefs[wallpaperImageUrlKey] ?: "",
+            bingAutoUpdateDaily = prefs[bingAutoUpdateDailyKey] ?: true,
+            bingLastUpdatedDay = prefs[bingLastUpdatedDayKey] ?: "",
+            wallpaperDimAlpha = (prefs[wallpaperDimAlphaKey] ?: 0.40f).coerceIn(0f, 0.80f),
+            cardGlassAlpha = (prefs[cardGlassAlphaKey] ?: 0.60f).coerceIn(0.18f, 0.92f),
+            cardGlassBlur = (prefs[cardGlassBlurKey] ?: 0.35f).coerceIn(0f, 1f),
+            showStartClockWidget = parsedWidgets.isEnabled(StartWidgetType.CLOCK),
+            startWidgets = parsedWidgets,
             addressBarAtBottom = prefs[addressBarBottomKey] ?: false,
             hideBottomNavOnWebPages = prefs[hideBottomNavWebKey] ?: true,
             toolbarButtons = parsedToolbar,
@@ -94,10 +117,16 @@ class ProfileStore(private val context: Context) {
             blockThirdPartyCookies = prefs[blockThirdPartyCookiesKey] ?: true,
             defaultWebRtcProtection = prefs[defaultWebRtcKey] ?: true,
             aiEnabled = prefs[aiEnabledKey] ?: true,
+            aiProvider = AiProvider.fromId(prefs[aiProviderKey]),
             geminiApiKey = prefs[geminiApiKeyKey] ?: "",
             aiModel = AiModelOption.fromId(prefs[aiModelKey]).id,
             aiBaseUrl = prefs[aiBaseUrlKey]?.ifBlank { AiModelOption.DEFAULT_BASE_URL }
-                ?: AiModelOption.DEFAULT_BASE_URL
+                ?: AiModelOption.DEFAULT_BASE_URL,
+            openAiBaseUrl = prefs[openAiBaseUrlKey]?.ifBlank { AiModelOption.DEFAULT_OPENAI_BASE_URL }
+                ?: AiModelOption.DEFAULT_OPENAI_BASE_URL,
+            openAiApiKey = prefs[openAiApiKeyKey] ?: "",
+            openAiModel = prefs[openAiModelKey]?.ifBlank { AiModelOption.DEFAULT_OPENAI_MODEL }
+                ?: AiModelOption.DEFAULT_OPENAI_MODEL
         )
 
         val profiles = prefs[profilesKey]?.let { raw ->
@@ -160,8 +189,14 @@ class ProfileStore(private val context: Context) {
             prefs[uiScaleKey] = settings.uiScale.id
             prefs[startWallpaperKey] = settings.startPageWallpaper.id
             prefs[customWallpaperPathKey] = settings.customWallpaperPath
+            prefs[wallpaperImageUrlKey] = settings.wallpaperImageUrl
+            prefs[bingAutoUpdateDailyKey] = settings.bingAutoUpdateDaily
+            prefs[bingLastUpdatedDayKey] = settings.bingLastUpdatedDay
             prefs[wallpaperDimAlphaKey] = settings.wallpaperDimAlpha
-            prefs[showStartClockKey] = settings.showStartClockWidget
+            prefs[cardGlassAlphaKey] = settings.cardGlassAlpha
+            prefs[cardGlassBlurKey] = settings.cardGlassBlur
+            prefs[showStartClockKey] = settings.startWidgets.isEnabled(StartWidgetType.CLOCK)
+            prefs[startWidgetsKey] = settings.startWidgets.toJson().toString()
             prefs[addressBarBottomKey] = settings.addressBarAtBottom
             prefs[hideBottomNavWebKey] = settings.hideBottomNavOnWebPages
             prefs[toolbarButtonsKey] = settings.toolbarButtons.toJson().toString()
@@ -181,9 +216,13 @@ class ProfileStore(private val context: Context) {
             prefs[blockThirdPartyCookiesKey] = settings.blockThirdPartyCookies
             prefs[defaultWebRtcKey] = settings.defaultWebRtcProtection
             prefs[aiEnabledKey] = settings.aiEnabled
+            prefs[aiProviderKey] = settings.aiProvider.id
             prefs[geminiApiKeyKey] = settings.geminiApiKey
             prefs[aiModelKey] = settings.aiModel
             prefs[aiBaseUrlKey] = settings.aiBaseUrl
+            prefs[openAiBaseUrlKey] = settings.openAiBaseUrl
+            prefs[openAiApiKeyKey] = settings.openAiApiKey
+            prefs[openAiModelKey] = settings.openAiModel
         }
     }
 

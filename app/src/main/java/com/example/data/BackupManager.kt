@@ -44,8 +44,13 @@ object BackupManager {
                 put("accentColor", settings.accentColor.id)
                 put("uiScale", settings.uiScale.id)
                 put("startPageWallpaper", settings.startPageWallpaper.id)
+                put("wallpaperImageUrl", settings.wallpaperImageUrl)
+                put("bingAutoUpdateDaily", settings.bingAutoUpdateDaily)
                 put("wallpaperDimAlpha", settings.wallpaperDimAlpha.toDouble())
+                put("cardGlassAlpha", settings.cardGlassAlpha.toDouble())
+                put("cardGlassBlur", settings.cardGlassBlur.toDouble())
                 put("showStartClockWidget", settings.showStartClockWidget)
+                put("startWidgets", settings.startWidgets.toJson())
                 put("addressBarAtBottom", settings.addressBarAtBottom)
                 put("hideBottomNavOnWebPages", settings.hideBottomNavOnWebPages)
                 put("toolbarButtons", settings.toolbarButtons.toJson())
@@ -61,8 +66,11 @@ object BackupManager {
                 put("blockThirdPartyCookies", settings.blockThirdPartyCookies)
                 put("defaultWebRtcProtection", settings.defaultWebRtcProtection)
                 put("aiEnabled", settings.aiEnabled)
+                put("aiProvider", settings.aiProvider.id)
                 put("aiModel", settings.aiModel)
                 put("aiBaseUrl", settings.aiBaseUrl)
+                put("openAiBaseUrl", settings.openAiBaseUrl)
+                put("openAiModel", settings.openAiModel)
             }
             put("settings", settingsObj)
         }
@@ -122,9 +130,18 @@ object BackupManager {
                         parsedWp
                     }
                 },
+                wallpaperImageUrl = sObj.optString("wallpaperImageUrl", currentSettings.wallpaperImageUrl),
+                bingAutoUpdateDaily = sObj.optBoolean("bingAutoUpdateDaily", currentSettings.bingAutoUpdateDaily),
                 wallpaperDimAlpha = sObj.optDouble("wallpaperDimAlpha", currentSettings.wallpaperDimAlpha.toDouble())
-                    .toFloat().coerceIn(0f, 0.85f),
+                    .toFloat().coerceIn(0f, 0.80f),
+                cardGlassAlpha = sObj.optDouble("cardGlassAlpha", currentSettings.cardGlassAlpha.toDouble())
+                    .toFloat().coerceIn(0.18f, 0.92f),
+                cardGlassBlur = sObj.optDouble("cardGlassBlur", currentSettings.cardGlassBlur.toDouble())
+                    .toFloat().coerceIn(0f, 1f),
                 showStartClockWidget = sObj.optBoolean("showStartClockWidget", currentSettings.showStartClockWidget),
+                startWidgets = sObj.optJSONObject("startWidgets")
+                    ?.let { StartWidgetsConfig.fromJson(it) }
+                    ?: currentSettings.startWidgets,
                 addressBarAtBottom = sObj.optBoolean("addressBarAtBottom", currentSettings.addressBarAtBottom),
                 hideBottomNavOnWebPages = sObj.optBoolean(
                     "hideBottomNavOnWebPages",
@@ -157,8 +174,15 @@ object BackupManager {
                     currentSettings.defaultWebRtcProtection
                 ),
                 aiEnabled = sObj.optBoolean("aiEnabled", currentSettings.aiEnabled),
+                aiProvider = AiProvider.fromId(sObj.optString("aiProvider", currentSettings.aiProvider.id)),
                 aiModel = AiModelOption.fromId(sObj.optString("aiModel", currentSettings.aiModel)).id,
-                aiBaseUrl = safeBaseUrl
+                aiBaseUrl = safeBaseUrl,
+                openAiBaseUrl = GeminiApiClient.normalizeBaseUrl(
+                    sObj.optString("openAiBaseUrl", currentSettings.openAiBaseUrl)
+                ) ?: currentSettings.openAiBaseUrl,
+                openAiModel = sObj.optString("openAiModel", currentSettings.openAiModel)
+                    .trim()
+                    .ifBlank { AiModelOption.DEFAULT_OPENAI_MODEL }
             )
         } else {
             currentSettings

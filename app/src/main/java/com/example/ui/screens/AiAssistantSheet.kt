@@ -14,13 +14,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,15 +32,20 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Summarize
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +64,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -69,10 +75,22 @@ import com.example.R
 import com.example.data.AiChatMessage
 import com.example.data.BrowserSettings
 import com.example.data.BrowserTab
+import com.example.data.DeviceProfile
 import com.example.data.GeminiApiClient
 import com.example.data.GeminiResult
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import kotlinx.coroutines.launch
+
+private enum class AiAssistantMode(
+    val id: String,
+    val labelRes: Int,
+    val icon: ImageVector
+) {
+    SEARCH("search", R.string.ai_mode_search, Icons.Rounded.Search),
+    CLOAK_HELPER("cloak_helper", R.string.ai_mode_cloak_helper, Icons.Rounded.Shield),
+    PAGE("page", R.string.ai_mode_page, Icons.Rounded.Summarize),
+    YOUTUBE("youtube", R.string.ai_mode_youtube, Icons.Rounded.PlayCircle)
+}
 
 private sealed interface AiErrorBanner {
     data object MissingKey : AiErrorBanner
@@ -84,8 +102,10 @@ private sealed interface AiErrorBanner {
 @Composable
 fun AiAssistantSheet(
     activeTab: BrowserTab,
+    activeProfile: DeviceProfile?,
     settings: BrowserSettings,
     onExtractPageText: suspend () -> String,
+    onOpenSearchQuery: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit
@@ -95,13 +115,25 @@ fun AiAssistantSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
 
-    val isYouTube = remember(activeTab.url) { GeminiApiClient.isYouTubeUrl(activeTab.url) }
+    val isYouTubeTab = remember(activeTab.url) { GeminiApiClient.isYouTubeUrl(activeTab.url) }
     val hasPage = !activeTab.isStartPage && !activeTab.isSelfTest && activeTab.url.isNotBlank()
-    val hasApiKey = settings.geminiApiKey.isNotBlank()
+    val missingRequiredKey = GeminiApiClient.providerRequiresKey(settings)
 
-    val messages = remember(activeTab.id) { mutableStateListOf<AiChatMessage>() }
+    val initialMode = remember(activeTab.id, activeTab.url, activeTab.isStartPage) {
+        when {
+            isYouTubeTab -> AiAssistantMode.YOUTUBE
+            hasPage -> AiAssistantMode.PAGE
+            else -> AiAssistantMode.SEARCH
+        }
+    }
+    var selectedMode by remember { mutableStateOf(initialMode) }
+
+    val messages = remember(activeTab.id, selectedMode) { mutableStateListOf<AiChatMessage>() }
     var cachedPageText by remember(activeTab.id, activeTab.url) { mutableStateOf<String?>(null) }
     var questionInput by remember { mutableStateOf("") }
+    var youtubeUrlInput by remember(activeTab.url) {
+        mutableStateOf(if (isYouTubeTab) activeTab.url else "")
+    }
     var isLoading by remember { mutableStateOf(false) }
     var errorBanner by remember { mutableStateOf<AiErrorBanner?>(null) }
 
@@ -111,6 +143,7 @@ fun AiAssistantSheet(
     val summarizeLabel = stringResource(R.string.ai_sheet_action_summarize)
     val youtubeLabel = stringResource(R.string.ai_sheet_action_youtube)
     val translateLabel = stringResource(R.string.ai_sheet_action_translate)
+    val invalidYtMsg = stringResource(R.string.ai_youtube_invalid_url)
 
     LaunchedEffect(messages.size, isLoading) {
         if (messages.isNotEmpty()) {
@@ -118,11 +151,22 @@ fun AiAssistantSheet(
         }
     }
 
-    fun handleGeminiResult(result: GeminiResult) {
+    fun handleResult(result: GeminiResult, parseSearchChips: Boolean = false) {
         when (result) {
             is GeminiResult.Success -> {
                 errorBanner = null
-                messages.add(AiChatMessage(isUser = false, text = result.text))
+                if (parseSearchChips) {
+                    val (cleanText, queries) = GeminiApiClient.parseSuggestedQueries(result.text)
+                    messages.add(
+                        AiChatMessage(
+                            isUser = false,
+                            text = cleanText.ifBlank { result.text },
+                            suggestedQueries = queries
+                        )
+                    )
+                } else {
+                    messages.add(AiChatMessage(isUser = false, text = result.text))
+                }
             }
 
             GeminiResult.MissingApiKey -> {
@@ -155,7 +199,7 @@ fun AiAssistantSheet(
 
     fun runSummarizePage() {
         if (isLoading || !hasPage) return
-        if (!hasApiKey) {
+        if (missingRequiredKey) {
             errorBanner = AiErrorBanner.MissingKey
             return
         }
@@ -169,43 +213,20 @@ fun AiAssistantSheet(
                 errorBanner = AiErrorBanner.General(emptyPageMsg)
                 return@launch
             }
-            val result = GeminiApiClient.summarizePage(
-                apiKey = settings.geminiApiKey,
-                model = settings.aiModel,
-                baseUrl = settings.aiBaseUrl,
+            val result = GeminiApiClient.summarizePageWithProvider(
+                settings = settings,
                 pageTitle = activeTab.title,
                 pageUrl = activeTab.url,
                 pageText = text
             )
             isLoading = false
-            handleGeminiResult(result)
-        }
-    }
-
-    fun runYouTubeSummary() {
-        if (isLoading || !isYouTube) return
-        if (!hasApiKey) {
-            errorBanner = AiErrorBanner.MissingKey
-            return
-        }
-        errorBanner = null
-        messages.add(AiChatMessage(isUser = true, text = youtubeLabel))
-        isLoading = true
-        scope.launch {
-            val result = GeminiApiClient.summarizeYouTubeVideo(
-                apiKey = settings.geminiApiKey,
-                model = settings.aiModel,
-                baseUrl = settings.aiBaseUrl,
-                youtubeUrl = activeTab.url
-            )
-            isLoading = false
-            handleGeminiResult(result)
+            handleResult(result)
         }
     }
 
     fun runTranslatePage() {
         if (isLoading || !hasPage) return
-        if (!hasApiKey) {
+        if (missingRequiredKey) {
             errorBanner = AiErrorBanner.MissingKey
             return
         }
@@ -219,44 +240,94 @@ fun AiAssistantSheet(
                 errorBanner = AiErrorBanner.General(emptyPageMsg)
                 return@launch
             }
-            val result = GeminiApiClient.translatePageToRussian(
-                apiKey = settings.geminiApiKey,
-                model = settings.aiModel,
-                baseUrl = settings.aiBaseUrl,
+            val result = GeminiApiClient.translatePageWithProvider(
+                settings = settings,
                 pageTitle = activeTab.title,
                 pageText = text
             )
             isLoading = false
-            handleGeminiResult(result)
+            handleResult(result)
         }
     }
 
-    fun sendQuestion() {
-        val q = questionInput.trim()
-        if (q.isEmpty() || isLoading || !hasPage) return
-        if (!hasApiKey) {
+    fun runYouTubeSummary(targetUrl: String) {
+        val cleaned = targetUrl.trim()
+        if (isLoading) return
+        if (!GeminiApiClient.isYouTubeUrl(cleaned)) {
+            errorBanner = AiErrorBanner.General(invalidYtMsg)
+            return
+        }
+        if (missingRequiredKey) {
+            errorBanner = AiErrorBanner.MissingKey
+            return
+        }
+        errorBanner = null
+        messages.add(AiChatMessage(isUser = true, text = "$youtubeLabel\n$cleaned"))
+        isLoading = true
+        scope.launch {
+            val result = GeminiApiClient.summarizeYouTubeWithProvider(
+                settings = settings,
+                youtubeUrl = cleaned,
+                fallbackPageTitle = if (cleaned == activeTab.url) activeTab.title else ""
+            )
+            isLoading = false
+            handleResult(result)
+        }
+    }
+
+    fun sendPrompt(overrideText: String? = null) {
+        val q = (overrideText ?: questionInput).trim()
+        if (q.isEmpty() || isLoading) return
+        if (missingRequiredKey) {
             errorBanner = AiErrorBanner.MissingKey
             return
         }
         val priorHistory = messages.toList()
-        questionInput = ""
+        if (overrideText == null) questionInput = ""
         errorBanner = null
         messages.add(AiChatMessage(isUser = true, text = q))
         isLoading = true
         scope.launch {
-            val text = if (isYouTube) "" else getOrExtractPageText()
-            val result = GeminiApiClient.askAboutPage(
-                apiKey = settings.geminiApiKey,
-                model = settings.aiModel,
-                baseUrl = settings.aiBaseUrl,
-                pageTitle = activeTab.title,
-                pageUrl = activeTab.url,
-                pageText = text,
-                history = priorHistory,
-                question = q
-            )
+            val result = when (selectedMode) {
+                AiAssistantMode.SEARCH -> GeminiApiClient.aiSearchAndAnswer(
+                    settings = settings,
+                    history = priorHistory,
+                    query = q
+                )
+
+                AiAssistantMode.CLOAK_HELPER -> GeminiApiClient.askCloakWebHelper(
+                    settings = settings,
+                    activeProfile = activeProfile,
+                    history = priorHistory,
+                    question = q
+                )
+
+                AiAssistantMode.PAGE -> {
+                    val text = if (hasPage && !isYouTubeTab) getOrExtractPageText() else ""
+                    GeminiApiClient.askAboutPageWithProvider(
+                        settings = settings,
+                        pageTitle = activeTab.title,
+                        pageUrl = activeTab.url,
+                        pageText = text,
+                        history = priorHistory,
+                        question = q
+                    )
+                }
+
+                AiAssistantMode.YOUTUBE -> {
+                    val ytUrl = youtubeUrlInput.trim().ifBlank { activeTab.url }
+                    GeminiApiClient.askAboutPageWithProvider(
+                        settings = settings,
+                        pageTitle = activeTab.title.ifBlank { "YouTube видео" },
+                        pageUrl = ytUrl,
+                        pageText = "Ссылка YouTube: $ytUrl",
+                        history = priorHistory,
+                        question = q
+                    )
+                }
+            }
             isLoading = false
-            handleGeminiResult(result)
+            handleResult(result, parseSearchChips = selectedMode == AiAssistantMode.SEARCH)
         }
     }
 
@@ -272,7 +343,7 @@ fun AiAssistantSheet(
                 .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Header
             Row(
@@ -297,82 +368,78 @@ fun AiAssistantSheet(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = settings.aiModel,
+                            text = GeminiApiClient.providerDisplayLabel(settings),
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                if (messages.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (messages.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                messages.clear()
+                                errorBanner = null
+                            },
+                            modifier = Modifier.testTag("ai_clear_chat_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = stringResource(R.string.ai_sheet_clear_cd),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = {
-                            messages.clear()
-                            errorBanner = null
+                            onDismiss()
+                            onOpenSettings()
                         },
-                        modifier = Modifier.testTag("ai_clear_chat_button")
+                        modifier = Modifier.testTag("ai_open_settings_icon")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = stringResource(R.string.ai_sheet_clear_cd),
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = stringResource(R.string.ai_sheet_open_settings),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             }
 
-            // Current page summary strip
-            if (hasPage) {
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = activeTab.title.ifBlank { activeTab.url },
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = activeTab.url,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (isYouTube) {
-                            Text(
-                                text = stringResource(R.string.ai_sheet_youtube_detected),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
+            // 4-Mode Selector Row
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(AiAssistantMode.entries, key = { it.id }) { mode ->
+                    FilterChip(
+                        selected = selectedMode == mode,
+                        onClick = {
+                            selectedMode = mode
+                            errorBanner = null
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = mode.icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
                             )
-                        }
-                    }
-                }
-            } else {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = stringResource(R.string.ai_sheet_start_page_hint),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(14.dp)
+                        },
+                        label = { Text(stringResource(mode.labelRes)) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.testTag("ai_mode_${mode.id}")
                     )
                 }
             }
 
-            // Missing API Key banner
-            if (!hasApiKey || errorBanner is AiErrorBanner.MissingKey) {
+            // Missing API Key banner (only when selected provider requires a key)
+            if (missingRequiredKey || errorBanner is AiErrorBanner.MissingKey) {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -380,8 +447,8 @@ fun AiAssistantSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = stringResource(R.string.ai_sheet_missing_key_title),
@@ -389,7 +456,7 @@ fun AiAssistantSheet(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = stringResource(R.string.ai_sheet_missing_key_desc),
+                            text = stringResource(R.string.ai_sheet_missing_key_provider_desc),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -400,11 +467,7 @@ fun AiAssistantSheet(
                             },
                             modifier = Modifier.testTag("ai_missing_key_settings_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(stringResource(R.string.ai_sheet_open_settings))
                         }
@@ -422,8 +485,8 @@ fun AiAssistantSheet(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -433,7 +496,7 @@ fun AiAssistantSheet(
                                     imageVector = Icons.Rounded.WarningAmber,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                                 Text(
                                     text = stringResource(R.string.ai_sheet_error_403_title),
@@ -446,21 +509,6 @@ fun AiAssistantSheet(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            FilledTonalButton(
-                                onClick = {
-                                    onDismiss()
-                                    onOpenSettings()
-                                },
-                                modifier = Modifier.testTag("ai_error_403_settings_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Settings,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.ai_sheet_open_settings))
-                            }
                         }
                     }
                 }
@@ -498,62 +546,156 @@ fun AiAssistantSheet(
                 else -> Unit
             }
 
-            // Quick Actions for active page
-            if (hasPage) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (isYouTube) {
-                        Button(
-                            onClick = { runYouTubeSummary() },
+            // Mode-specific context / quick actions
+            when (selectedMode) {
+                AiAssistantMode.SEARCH -> {
+                    if (messages.isEmpty()) {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ai_mode_search_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                }
+
+                AiAssistantMode.CLOAK_HELPER -> {
+                    if (messages.isEmpty()) {
+                        val quickPrompts = listOf(
+                            stringResource(R.string.ai_cloak_quick_bypass),
+                            stringResource(R.string.ai_cloak_quick_containers),
+                            stringResource(R.string.ai_cloak_quick_desktop)
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            quickPrompts.forEachIndexed { idx, promptText ->
+                                AssistChip(
+                                    onClick = { sendPrompt(promptText) },
+                                    label = {
+                                        Text(
+                                            text = promptText,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("ai_cloak_quick_$idx")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                AiAssistantMode.PAGE -> {
+                    if (hasPage) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = activeTab.title.ifBlank { activeTab.url },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = activeTab.url,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            FilledTonalButton(
+                                onClick = { runSummarizePage() },
+                                enabled = !isLoading,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("ai_action_summarize")
+                            ) {
+                                Icon(Icons.Rounded.Summarize, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(summarizeLabel)
+                            }
+
+                            FilledTonalButton(
+                                onClick = { runTranslatePage() },
+                                enabled = !isLoading,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("ai_action_translate")
+                            ) {
+                                Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(translateLabel)
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ai_sheet_start_page_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                }
+
+                AiAssistantMode.YOUTUBE -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = youtubeUrlInput,
+                            onValueChange = { youtubeUrlInput = it },
+                            singleLine = true,
                             enabled = !isLoading,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            label = { Text(stringResource(R.string.ai_youtube_url_label)) },
+                            placeholder = { Text("https://youtu.be/...") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_youtube_url_input")
+                        )
+                        Button(
+                            onClick = { runYouTubeSummary(youtubeUrlInput) },
+                            enabled = !isLoading && youtubeUrlInput.isNotBlank(),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
-                            modifier = Modifier.testTag("ai_action_youtube")
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_action_youtube")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Rounded.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(youtubeLabel)
                         }
-                    }
-
-                    FilledTonalButton(
-                        onClick = { runSummarizePage() },
-                        enabled = !isLoading,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.testTag("ai_action_summarize")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Summarize,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(summarizeLabel)
-                    }
-
-                    FilledTonalButton(
-                        onClick = { runTranslatePage() },
-                        enabled = !isLoading,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.testTag("ai_action_translate")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Translate,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(translateLabel)
                     }
                 }
             }
@@ -564,7 +706,7 @@ fun AiAssistantSheet(
                     state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 340.dp),
+                        .heightIn(min = 120.dp, max = 330.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(items = messages, key = { it.id }) { msg ->
@@ -592,13 +734,43 @@ fun AiAssistantSheet(
                             ) {
                                 Column(
                                     modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
                                         text = msg.text,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
+                                    if (msg.suggestedQueries.isNotEmpty()) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            msg.suggestedQueries.forEach { sq ->
+                                                AssistChip(
+                                                    onClick = {
+                                                        onDismiss()
+                                                        onOpenSearchQuery(sq)
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Search,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                    },
+                                                    label = {
+                                                        Text(
+                                                            text = sq,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
                                     if (!isUser) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
@@ -650,50 +822,55 @@ fun AiAssistantSheet(
                 }
             }
 
-            // Free-form Chat Input
-            if (hasPage) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = questionInput,
-                        onValueChange = { questionInput = it },
-                        singleLine = true,
-                        enabled = !isLoading,
-                        placeholder = { Text(stringResource(R.string.ai_sheet_chat_placeholder)) },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { sendQuestion() }),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("ai_chat_input")
-                    )
-                    IconButton(
-                        onClick = { sendQuestion() },
-                        enabled = !isLoading && questionInput.isNotBlank(),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .background(
-                                color = if (!isLoading && questionInput.isNotBlank()) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest
-                                },
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            .testTag("ai_chat_send_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = stringResource(R.string.ai_sheet_send_cd),
-                            tint = if (!isLoading && questionInput.isNotBlank()) {
-                                MaterialTheme.colorScheme.onPrimary
+            // Input bar (enabled across all modes; in PAGE mode requires active page)
+            val inputEnabled = !isLoading && (selectedMode != AiAssistantMode.PAGE || hasPage)
+            val placeholderRes = when (selectedMode) {
+                AiAssistantMode.SEARCH -> R.string.ai_input_search_placeholder
+                AiAssistantMode.CLOAK_HELPER -> R.string.ai_input_cloak_placeholder
+                AiAssistantMode.PAGE -> R.string.ai_sheet_chat_placeholder
+                AiAssistantMode.YOUTUBE -> R.string.ai_input_youtube_placeholder
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = questionInput,
+                    onValueChange = { questionInput = it },
+                    singleLine = true,
+                    enabled = inputEnabled,
+                    placeholder = { Text(stringResource(placeholderRes)) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { sendPrompt() }),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("ai_chat_input")
+                )
+                IconButton(
+                    onClick = { sendPrompt() },
+                    enabled = inputEnabled && questionInput.isNotBlank(),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(
+                            color = if (inputEnabled && questionInput.isNotBlank()) {
+                                MaterialTheme.colorScheme.primary
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            },
+                            shape = RoundedCornerShape(12.dp)
                         )
-                    }
+                        .testTag("ai_chat_send_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = stringResource(R.string.ai_sheet_send_cd),
+                        tint = if (inputEnabled && questionInput.isNotBlank()) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
                 }
             }
         }
