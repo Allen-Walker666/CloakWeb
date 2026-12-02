@@ -21,6 +21,7 @@ import com.example.data.GeckoEngineManager
 import com.example.data.GeminiApiClient
 import com.example.data.HistoryEntry
 import com.example.data.IpGeoService
+import com.example.data.MailTmUnauthorizedException
 import com.example.data.MaskingLayers
 import com.example.data.NoiseSpec
 import com.example.data.ProfileStore
@@ -29,6 +30,10 @@ import com.example.data.SearchEngine
 import com.example.data.StartPageWallpaper
 import com.example.data.StartWidgetType
 import com.example.data.StartWidgetsService
+import com.example.data.TempAccountRecord
+import com.example.data.TempIdentityGenerator
+import com.example.data.TempMailManager
+import com.example.data.TempMailMessage
 import com.example.data.ToolbarButtonType
 import com.example.data.UiScaleMode
 import com.example.data.WallpaperService
@@ -72,10 +77,21 @@ data class CloakUiState(
     val showProfileSheet: Boolean = false,
     val showTabsSheet: Boolean = false,
     val showHistorySheet: Boolean = false,
+    val tempAccounts: List<TempAccountRecord> = emptyList(),
+    val activeTempAccountId: String? = null,
+    val isCreatingTempAccount: Boolean = false,
+    val showTempAccountPanel: Boolean = false,
+    val tempInboxMessages: List<TempMailMessage> = emptyList(),
+    val isRefreshingTempInbox: Boolean = false,
+    val tempInboxError: String? = null,
     val snackbarMessage: String? = null
 ) {
     val activeProfile: DeviceProfile?
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
+
+    val activeTempAccount: TempAccountRecord?
+        get() = tempAccounts.firstOrNull { it.id == activeTempAccountId }
+            ?: tempAccounts.firstOrNull { it.containerProfileId == activeProfileId }
 
     val activeTab: BrowserTab
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
@@ -135,6 +151,10 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                         settings = syncedSettings,
                         bookmarks = bookmarks,
                         history = persisted.history,
+                        tempAccounts = persisted.tempAccounts,
+                        activeTempAccountId = persisted.tempAccounts.firstOrNull { acc ->
+                            acc.containerProfileId == validActiveId
+                        }?.id,
                         isAppLocked = shouldLockOnStart
                     )
                 }
@@ -174,6 +194,7 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                         settings = syncedSettings,
                         bookmarks = bookmarks,
                         history = persisted.history,
+                        tempAccounts = persisted.tempAccounts,
                         isAppLocked = shouldLockOnStart
                     )
                 }
@@ -557,10 +578,14 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         )
         ProxyHelper.applyProfileProxy(newProfile.proxyAddress)
         _uiState.update { state ->
-            val updated = listOf(newProfile) + state.profiles.take(19)
+            val updated = listOf(newProfile) + state.profiles.take(39)
             state.copy(
                 profiles = updated,
                 activeProfileId = newProfile.id,
+                activeTempAccountId = null,
+                showTempAccountPanel = false,
+                tempInboxMessages = emptyList(),
+                tempInboxError = null,
                 settings = syncedSettings,
                 profileSyncNonce = state.profileSyncNonce + 1L,
                 snackbarMessage = "Создан контейнер: ${newProfile.locale.flag} ${newProfile.label} (${newProfile.browserFamily.displayName})"
@@ -583,8 +608,13 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         )
         ProxyHelper.applyProfileProxy(target.proxyAddress)
         _uiState.update { state ->
+            val linkedAccount = state.tempAccounts.firstOrNull { it.containerProfileId == target.id }
             state.copy(
                 activeProfileId = target.id,
+                activeTempAccountId = linkedAccount?.id,
+                showTempAccountPanel = if (linkedAccount == null) false else state.showTempAccountPanel,
+                tempInboxMessages = if (linkedAccount?.id == state.activeTempAccountId) state.tempInboxMessages else emptyList(),
+                tempInboxError = null,
                 settings = syncedSettings,
                 profileSyncNonce = state.profileSyncNonce + 1L,
                 snackbarMessage = "Активен контейнер: ${target.locale.flag} ${target.label} (${target.browserFamily.displayName})"
@@ -592,6 +622,247 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         }
         persistProfiles()
         viewModelScope.launch { profileStore.saveSettings(syncedSettings) }
+    }
+
+    // ---- Temporary Account (Mail.tm) & Multi-Account Containers ----
+
+    fun createTempAccount(currentUrl: String? = null, openPanel: Boolean = true) {
+        if (_uiState.value.isCreatingTempAccount) return
+        _uiState.update { it.copy(isCreatingTempAccount = true, tempInboxError = null) }
+        viewModelScope.launch {
+            val identity = TempIdentityGenerator.generate()
+            val mailResult = TempMailManager.registerMailbox(
+                preferredLocalPart = identity.username,
+                password = identity.password
+            )
+            mailResult.onSuccess { session ->
+                val snapshot = _uiState.value
+                val currentSettings = snapshot.settings
+                val generatedProfile = AndroidProfileGenerator.generate(
+                    countryCode = snapshot.selectedCountryCode,
+                    deviceCategoryFilter = snapshot.selectedDeviceCategoryFilter,
+                    browserFilter = snapshot.selectedBrowserFilter
+                )
+                val newProfile = generatedProfile.copy(
+                    layers = generatedProfile.layers.copy(webRtcProtection = currentSettings.defaultWebRtcProtection)
+                )
+                val syncedSettings = currentSettings.copy(desktopMode = newProfile.isDesktop)
+                GeckoEngineManager.syncRuntimeSettings(syncedSettings, newProfile)
+                GeckoEngineManager.updatePrivacyConfigForNextLaunch(
+                    getApplication(),
+                    newProfile,
+                    syncedSettings.defaultWebRtcProtection
+                )
+                ProxyHelper.applyProfileProxy(newProfile.proxyAddress)
+
+                val candidateUrl = currentUrl ?: snapshot.activeTab.url
+                val domain = extractSafeHost(candidateUrl)
+                val record = TempAccountRecord(
+                    siteDomain = domain,
+                    email = session.email,
+                    password = identity.password,
+                    firstName = identity.firstName,
+                    lastName = identity.lastName,
+                    username = identity.username,
+                    containerProfileId = newProfile.id,
+                    mailTmAccountId = session.accountId,
+                    mailTmToken = session.token
+                )
+
+                _uiState.update { state ->
+                    val updatedProfiles = listOf(newProfile) + state.profiles.take(39)
+                    val updatedAccounts = listOf(record) + state.tempAccounts.take(59)
+                    state.copy(
+                        profiles = updatedProfiles,
+                        activeProfileId = newProfile.id,
+                        settings = syncedSettings,
+                        tempAccounts = updatedAccounts,
+                        activeTempAccountId = record.id,
+                        isCreatingTempAccount = false,
+                        showTempAccountPanel = openPanel,
+                        tempInboxMessages = emptyList(),
+                        tempInboxError = null,
+                        profileSyncNonce = state.profileSyncNonce + 1L,
+                        snackbarMessage = "Создан временный аккаунт и контейнер: ${session.email}"
+                    )
+                }
+                persistProfiles()
+                persistTempAccounts()
+                profileStore.saveSettings(syncedSettings)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatingTempAccount = false,
+                        snackbarMessage = "Не удалось создать временный ящик: ${err.message ?: "ошибка сети"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun activateTempAccount(
+        accountId: String,
+        openPanel: Boolean = true,
+        navigateToSite: Boolean = false
+    ) {
+        val snapshot = _uiState.value
+        val account = snapshot.tempAccounts.firstOrNull { it.id == accountId } ?: return
+        val existingProfile = snapshot.profiles.firstOrNull { it.id == account.containerProfileId }
+        val targetProfile = existingProfile ?: AndroidProfileGenerator.generate(
+            countryCode = snapshot.selectedCountryCode,
+            existingId = account.containerProfileId,
+            deviceCategoryFilter = snapshot.selectedDeviceCategoryFilter,
+            browserFilter = snapshot.selectedBrowserFilter
+        ).let { generated ->
+            generated.copy(
+                layers = generated.layers.copy(webRtcProtection = snapshot.settings.defaultWebRtcProtection)
+            )
+        }
+        val syncedSettings = snapshot.settings.copy(desktopMode = targetProfile.isDesktop)
+        GeckoEngineManager.syncRuntimeSettings(syncedSettings, targetProfile)
+        GeckoEngineManager.updatePrivacyConfigForNextLaunch(
+            getApplication(),
+            targetProfile,
+            syncedSettings.defaultWebRtcProtection
+        )
+        ProxyHelper.applyProfileProxy(targetProfile.proxyAddress)
+
+        val switchingAccount = snapshot.activeTempAccountId != account.id
+        _uiState.update { state ->
+            val updatedProfiles = if (existingProfile != null) {
+                state.profiles
+            } else {
+                listOf(targetProfile) + state.profiles.take(39)
+            }
+            state.copy(
+                profiles = updatedProfiles,
+                activeProfileId = targetProfile.id,
+                activeTempAccountId = account.id,
+                showTempAccountPanel = openPanel,
+                tempInboxMessages = if (switchingAccount) emptyList() else state.tempInboxMessages,
+                tempInboxError = null,
+                settings = syncedSettings,
+                profileSyncNonce = state.profileSyncNonce + 1L,
+                snackbarMessage = "Контейнер аккаунта активен: ${account.email}"
+            )
+        }
+        persistProfiles()
+        viewModelScope.launch { profileStore.saveSettings(syncedSettings) }
+        refreshActiveTempInbox(silent = true)
+
+        if (navigateToSite && account.siteDomain.isNotBlank()) {
+            navigateActiveTab("https://${account.siteDomain}")
+        }
+    }
+
+    fun bindActiveTempAccountDomain(rawUrl: String?) {
+        val domain = extractSafeHost(rawUrl)
+        if (domain.isBlank()) return
+        val activeAccount = _uiState.value.activeTempAccount ?: return
+        if (activeAccount.siteDomain.equals(domain, ignoreCase = true)) return
+        _uiState.update { state ->
+            state.copy(
+                tempAccounts = state.tempAccounts.map {
+                    if (it.id == activeAccount.id) it.copy(siteDomain = domain) else it
+                }
+            )
+        }
+        persistTempAccounts()
+    }
+
+    fun deleteTempAccount(accountId: String) {
+        val target = _uiState.value.tempAccounts.firstOrNull { it.id == accountId } ?: return
+        val isActiveAccount = _uiState.value.activeTempAccountId == accountId
+        _uiState.update { state ->
+            state.copy(
+                tempAccounts = state.tempAccounts.filterNot { it.id == accountId },
+                activeTempAccountId = if (isActiveAccount) null else state.activeTempAccountId,
+                showTempAccountPanel = if (isActiveAccount) false else state.showTempAccountPanel,
+                tempInboxMessages = if (isActiveAccount) emptyList() else state.tempInboxMessages,
+                tempInboxError = if (isActiveAccount) null else state.tempInboxError,
+                snackbarMessage = "Аккаунт удалён: ${target.email}"
+            )
+        }
+        persistTempAccounts()
+    }
+
+    fun setShowTempAccountPanel(show: Boolean) {
+        _uiState.update { it.copy(showTempAccountPanel = show) }
+        if (show) {
+            refreshActiveTempInbox(silent = true)
+        }
+    }
+
+    fun refreshActiveTempInbox(silent: Boolean = false) {
+        val account = _uiState.value.activeTempAccount ?: return
+        if (_uiState.value.isRefreshingTempInbox) return
+        _uiState.update {
+            it.copy(
+                isRefreshingTempInbox = true,
+                tempInboxError = if (silent) it.tempInboxError else null
+            )
+        }
+        viewModelScope.launch {
+            var tokenToUse = account.mailTmToken
+            var fetchResult = if (tokenToUse.isNotBlank()) {
+                TempMailManager.fetchMessages(tokenToUse)
+            } else {
+                Result.failure(MailTmUnauthorizedException("Токен отсутствует"))
+            }
+
+            if (fetchResult.isFailure && fetchResult.exceptionOrNull() is MailTmUnauthorizedException) {
+                val refreshed = TempMailManager.refreshToken(account.email, account.password)
+                if (refreshed.isSuccess) {
+                    tokenToUse = refreshed.getOrThrow()
+                    _uiState.update { state ->
+                        state.copy(
+                            tempAccounts = state.tempAccounts.map {
+                                if (it.id == account.id) it.copy(mailTmToken = tokenToUse) else it
+                            }
+                        )
+                    }
+                    persistTempAccounts()
+                    fetchResult = TempMailManager.fetchMessages(tokenToUse)
+                }
+            }
+
+            fetchResult.onSuccess { messages ->
+                // Make sure we only update inbox if the same account is still active
+                if (_uiState.value.activeTempAccount?.id == account.id) {
+                    _uiState.update {
+                        it.copy(
+                            tempInboxMessages = messages,
+                            isRefreshingTempInbox = false,
+                            tempInboxError = null
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(isRefreshingTempInbox = false) }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isRefreshingTempInbox = false,
+                        tempInboxError = if (silent && it.tempInboxMessages.isNotEmpty()) {
+                            null
+                        } else {
+                            err.message ?: "Не удалось проверить почту"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun extractSafeHost(rawUrl: String?): String {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isBlank()) return ""
+        val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return ""
+        val scheme = uri.scheme?.lowercase() ?: return ""
+        if (scheme != "http" && scheme != "https") return ""
+        val host = uri.host?.lowercase()?.removePrefix("www.").orEmpty()
+        if (host.isBlank() || host == "cloakweb.local") return ""
+        return host
     }
 
     fun regenerateProfile(profileId: String) {
@@ -1238,6 +1509,13 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         val current = _uiState.value.history
         viewModelScope.launch {
             profileStore.saveHistory(current)
+        }
+    }
+
+    private fun persistTempAccounts() {
+        val current = _uiState.value.tempAccounts
+        viewModelScope.launch {
+            profileStore.saveTempAccounts(current)
         }
     }
 

@@ -89,6 +89,7 @@ object GeckoEngineManager {
         WeakHashMap<GeckoSession, WebExtension.Port>()
     )
     private val pendingExtractions = ConcurrentHashMap<String, CompletableDeferred<String>>()
+    private val pendingFormActions = ConcurrentHashMap<String, CompletableDeferred<Int>>()
 
     @Synchronized
     fun getOrCreateRuntime(
@@ -188,18 +189,26 @@ object GeckoEngineManager {
                         port.setDelegate(object : WebExtension.PortDelegate {
                             override fun onPortMessage(message: Any, port: WebExtension.Port) {
                                 val json = message as? JSONObject ?: return
-                                if (json.optString("type") == "extracted_text") {
-                                    val reqId = json.optString("requestId", "")
-                                    val title = json.optString("title", "").trim()
-                                    val text = json.optString("text", "").trim()
-                                    val combined = buildString {
-                                        if (title.isNotBlank()) {
-                                            appendLine(title)
-                                            appendLine()
-                                        }
-                                        append(text)
-                                    }.trim()
-                                    pendingExtractions.remove(reqId)?.complete(combined)
+                                when (json.optString("type")) {
+                                    "extracted_text" -> {
+                                        val reqId = json.optString("requestId", "")
+                                        val title = json.optString("title", "").trim()
+                                        val text = json.optString("text", "").trim()
+                                        val combined = buildString {
+                                            if (title.isNotBlank()) {
+                                                appendLine(title)
+                                                appendLine()
+                                            }
+                                            append(text)
+                                        }.trim()
+                                        pendingExtractions.remove(reqId)?.complete(combined)
+                                    }
+
+                                    "autofill_result", "otp_result" -> {
+                                        val reqId = json.optString("requestId", "")
+                                        val filledCount = json.optInt("filledCount", 0)
+                                        pendingFormActions.remove(reqId)?.complete(filledCount)
+                                    }
                                 }
                             }
 
@@ -237,6 +246,70 @@ object GeckoEngineManager {
             withTimeoutOrNull(timeoutMs) { deferred.await() }?.takeIf { it.isNotBlank() }
         } finally {
             pendingExtractions.remove(reqId)
+        }
+    }
+
+    /**
+     * Injects generated temporary account fields (email, password, name, username) into the active
+     * page's form inputs via the built-in WebExtension, dispatching React/Vue-compatible input & change events.
+     */
+    suspend fun autofillTempAccount(
+        session: GeckoSession,
+        account: TempAccountRecord,
+        timeoutMs: Long = 2_000L
+    ): Int {
+        val port = sessionPorts[session] ?: return 0
+        val reqId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<Int>()
+        pendingFormActions[reqId] = deferred
+        return try {
+            val payload = JSONObject().apply {
+                put("type", "autofill_form")
+                put("requestId", reqId)
+                put("email", account.email)
+                put("password", account.password)
+                put("firstName", account.firstName)
+                put("lastName", account.lastName)
+                put("fullName", account.fullName)
+                put("username", account.username)
+            }
+            runCatching { port.postMessage(payload) }.onFailure {
+                pendingFormActions.remove(reqId)
+                return 0
+            }
+            withTimeoutOrNull(timeoutMs) { deferred.await() } ?: 0
+        } finally {
+            pendingFormActions.remove(reqId)
+        }
+    }
+
+    /**
+     * Inserts a 4–8 digit verification/OTP code into the active page's verification field(s).
+     */
+    suspend fun fillVerificationCode(
+        session: GeckoSession,
+        code: String,
+        timeoutMs: Long = 2_000L
+    ): Int {
+        val cleanCode = code.trim()
+        if (cleanCode.isEmpty()) return 0
+        val port = sessionPorts[session] ?: return 0
+        val reqId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<Int>()
+        pendingFormActions[reqId] = deferred
+        return try {
+            val payload = JSONObject().apply {
+                put("type", "fill_otp")
+                put("requestId", reqId)
+                put("code", cleanCode)
+            }
+            runCatching { port.postMessage(payload) }.onFailure {
+                pendingFormActions.remove(reqId)
+                return 0
+            }
+            withTimeoutOrNull(timeoutMs) { deferred.await() } ?: 0
+        } finally {
+            pendingFormActions.remove(reqId)
         }
     }
 

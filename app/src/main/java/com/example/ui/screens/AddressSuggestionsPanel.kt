@@ -115,6 +115,7 @@ internal fun AddressSuggestionsPanel(
     onSelectSuggestion: (String) -> Unit,
     onInsertText: (String) -> Unit,
     onAppendToken: (String) -> Unit,
+    reverseOrder: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val trimmed = query.trim()
@@ -192,9 +193,116 @@ internal fun AddressSuggestionsPanel(
         }
     }
 
+    @Composable
+    fun QuickTokensBar() {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            items(items = QUICK_URL_TOKENS, key = { it }) { token ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .clickable { onAppendToken(token) }
+                        .testTag("url_token_${token.replace(".", "dot").replace("/", "slash")}")
+                ) {
+                    Text(
+                        text = token,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun SuggestionsList() {
+        LazyColumn(
+            reverseLayout = reverseOrder,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 260.dp)
+        ) {
+            items(items = combinedRows, key = { it.id }) { row ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectSuggestion(row.actionValue) }
+                        .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
+                        .testTag("suggestion_row_${row.id}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.size(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = when (row.kind) {
+                                SuggestionKind.BOOKMARK -> Icons.Rounded.Star
+                                SuggestionKind.HISTORY -> Icons.Rounded.History
+                                SuggestionKind.SEARCH -> Icons.Rounded.Search
+                            },
+                            contentDescription = null,
+                            tint = when (row.kind) {
+                                SuggestionKind.BOOKMARK -> MaterialTheme.colorScheme.tertiary
+                                SuggestionKind.HISTORY -> MaterialTheme.colorScheme.secondary
+                                SuggestionKind.SEARCH -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = row.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!row.subtitle.isNullOrBlank()) {
+                            Text(
+                                text = row.subtitle,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (row.kind == SuggestionKind.SEARCH) {
+                        IconButton(
+                            onClick = { onInsertText(row.actionValue) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NorthWest,
+                                contentDescription = stringResource(R.string.browser_suggestions_insert_cd),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 8.dp,
         shadowElevation = 10.dp,
@@ -203,107 +311,17 @@ internal fun AddressSuggestionsPanel(
             .testTag("address_suggestions_panel")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Quick URL suffix helper bar (.com / .ru / .ai / .org / /)
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(items = QUICK_URL_TOKENS, key = { it }) { token ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                            .clickable { onAppendToken(token) }
-                            .testTag("url_token_${token.replace(".", "dot").replace("/", "slash")}")
-                    ) {
-                        Text(
-                            text = token,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                        )
-                    }
+            if (reverseOrder) {
+                if (combinedRows.isNotEmpty()) {
+                    SuggestionsList()
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 }
-            }
-
-            if (combinedRows.isNotEmpty()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 260.dp)
-                ) {
-                    items(items = combinedRows, key = { it.id }) { row ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectSuggestion(row.actionValue) }
-                                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
-                                .testTag("suggestion_row_${row.id}"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier.size(32.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = when (row.kind) {
-                                        SuggestionKind.BOOKMARK -> Icons.Rounded.Star
-                                        SuggestionKind.HISTORY -> Icons.Rounded.History
-                                        SuggestionKind.SEARCH -> Icons.Rounded.Search
-                                    },
-                                    contentDescription = null,
-                                    tint = when (row.kind) {
-                                        SuggestionKind.BOOKMARK -> MaterialTheme.colorScheme.tertiary
-                                        SuggestionKind.HISTORY -> MaterialTheme.colorScheme.secondary
-                                        SuggestionKind.SEARCH -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = row.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (!row.subtitle.isNullOrBlank()) {
-                                    Text(
-                                        text = row.subtitle,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = JetBrainsMonoFontFamily
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-
-                            if (row.kind == SuggestionKind.SEARCH) {
-                                IconButton(
-                                    onClick = { onInsertText(row.actionValue) },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.NorthWest,
-                                        contentDescription = stringResource(R.string.browser_suggestions_insert_cd),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(17.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
+                QuickTokensBar()
+            } else {
+                QuickTokensBar()
+                if (combinedRows.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    SuggestionsList()
                 }
             }
         }

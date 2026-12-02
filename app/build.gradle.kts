@@ -16,8 +16,9 @@ android {
     applicationId = "com.aistudio.cloakweb.kxzvqm"
     minSdk = 26
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val buildNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+    versionCode = buildNum
+    versionName = "1.$buildNum"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

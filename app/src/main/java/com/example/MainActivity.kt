@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -65,6 +66,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -539,11 +541,20 @@ private fun CloakWebApp(
     val blockedUrlText = stringResource(R.string.browser_blocked_scheme)
     val wallpaperErrorText = stringResource(R.string.settings_wallpaper_error)
     var isFullscreenVideo by remember { mutableStateOf(false) }
+    var isBrowserAddressFocused by remember { mutableStateOf(false) }
 
+    LaunchedEffect(currentRoute) {
+        if (currentRoute != ROUTE_BROWSER) {
+            isBrowserAddressFocused = false
+        }
+    }
+
+    val isBrowserRoute = currentRoute == ROUTE_BROWSER
     val hideBottomNav = currentRoute == ROUTE_WALLPAPER_GALLERY ||
-        (currentRoute == ROUTE_BROWSER &&
-            !state.activeTab.isStartPage &&
-            state.settings.hideBottomNavOnWebPages)
+        (isBrowserRoute && (
+            isBrowserAddressFocused ||
+                (!state.activeTab.isStartPage && state.settings.hideBottomNavOnWebPages)
+            ))
 
     val launchCustomWallpaperPicker: () -> Unit = {
         val activity = context as? MainActivity
@@ -617,47 +628,71 @@ private fun CloakWebApp(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavigationRail = maxWidth >= 600.dp
 
+        val isDark = isCloakDarkTheme(state.settings.themeMode)
+        val navBarContainerColor = if (isBrowserRoute) {
+            if (isDark || state.activeTab.isStartPage) {
+                ComposeColor.Black.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+            }
+        } else {
+            MaterialTheme.colorScheme.surface
+        }
+
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = if (isFullscreenVideo) WindowInsets(0) else WindowInsets.safeDrawing,
+            contentWindowInsets = if (isFullscreenVideo || isBrowserRoute) WindowInsets(0) else WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
                 if (!useNavigationRail && !isFullscreenVideo && !hideBottomNav) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    ) {
-                        navItems.forEach { item ->
-                            val selected = currentRoute == item.route
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navController.navigateTopLevel(item.route) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                        contentDescription = stringResource(item.labelRes)
-                                    )
-                                },
-                                label = { Text(stringResource(item.labelRes)) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                ),
-                                modifier = Modifier.testTag(item.testTag)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (isBrowserRoute) {
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = ComposeColor.White.copy(alpha = 0.12f)
                             )
+                        }
+                        NavigationBar(
+                            containerColor = navBarContainerColor,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ) {
+                            navItems.forEach { item ->
+                                val selected = currentRoute == item.route
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navController.navigateTopLevel(item.route) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                            contentDescription = stringResource(item.labelRes)
+                                        )
+                                    },
+                                    label = { Text(stringResource(item.labelRes)) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    modifier = Modifier.testTag(item.testTag)
+                                )
+                            }
                         }
                     }
                 }
             }
         ) { innerPadding ->
+            val externalBottomBarPadding = if (isBrowserRoute && !useNavigationRail && !isFullscreenVideo && !hideBottomNav) {
+                innerPadding.calculateBottomPadding()
+            } else {
+                0.dp
+            }
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
+                    .then(if (isBrowserRoute) Modifier else Modifier.padding(innerPadding))
             ) {
                 if (useNavigationRail && !isFullscreenVideo) {
                     NavigationRail(
@@ -729,7 +764,18 @@ private fun CloakWebApp(
                             onDocumentStartSupported = viewModel::setDocumentStartSupported,
                             onBlockedUrl = { viewModel.showMessage(blockedUrlText) },
                             onShowMessage = viewModel::showMessage,
-                            onExternalActivityLaunch = onExternalActivityLaunch
+                            onCreateTempAccount = {
+                                viewModel.createTempAccount(
+                                    currentUrl = state.activeTab.url,
+                                    openPanel = true
+                                )
+                            },
+                            onShowTempAccountPanel = viewModel::setShowTempAccountPanel,
+                            onRefreshTempInbox = viewModel::refreshActiveTempInbox,
+                            onBindTempAccountDomain = viewModel::bindActiveTempAccountDomain,
+                            onExternalActivityLaunch = onExternalActivityLaunch,
+                            externalBottomBarPadding = externalBottomBarPadding,
+                            onAddressBarFocusChanged = { isBrowserAddressFocused = it }
                         )
                     }
 
@@ -746,7 +792,32 @@ private fun CloakWebApp(
                             onUpdateProxy = viewModel::updateProfileProxy,
                             onDeleteProfile = viewModel::deleteProfile,
                             onOpenBrowser = { navController.navigateTopLevel(ROUTE_BROWSER) },
-                            onInspectActiveProfile = { viewModel.setShowProfileSheet(true) }
+                            onInspectActiveProfile = { viewModel.setShowProfileSheet(true) },
+                            onCreateTempAccount = {
+                                viewModel.createTempAccount(
+                                    currentUrl = state.activeTab.url,
+                                    openPanel = true
+                                )
+                                navController.navigateTopLevel(ROUTE_BROWSER)
+                            },
+                            onActivateTempAccount = { accountId ->
+                                viewModel.activateTempAccount(
+                                    accountId = accountId,
+                                    openPanel = false,
+                                    navigateToSite = true
+                                )
+                                navController.navigateTopLevel(ROUTE_BROWSER)
+                            },
+                            onOpenTempAccountInbox = { accountId ->
+                                viewModel.activateTempAccount(
+                                    accountId = accountId,
+                                    openPanel = true,
+                                    navigateToSite = false
+                                )
+                                navController.navigateTopLevel(ROUTE_BROWSER)
+                            },
+                            onDeleteTempAccount = viewModel::deleteTempAccount,
+                            onShowMessage = viewModel::showMessage
                         )
                     }
 

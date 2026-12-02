@@ -442,4 +442,50 @@
     <string name="browser_before_unload_title">Покинуть страницу?</string>
     <string name="browser_before_unload_desc">Несохранённые данные на странице могут быть потеряны.</string>
     <string name="browser_before_unload_leave">Покинуть</string>
+    <string name="settings_version_footer">CloakWeb v%1$s (build %2$d)</string>
+    <string name="settings_version_subtitle">Mozilla GeckoView • Автоматическая сборка</string>
+
+    <!-- Temporary Account & Multi-Account (Mail.tm + GeckoView Containers) -->
+    <string name="browser_menu_create_temp_account">Создать временный аккаунт</string>
+    <string name="browser_menu_open_temp_panel">Панель временного аккаунта</string>
+    <string name="temp_account_creating">Создаём ящик и контейнер…</string>
+    <string name="temp_account_panel_title">Временный аккаунт</string>
+    <string name="temp_account_container_badge">Контейнер #%1$s</string>
+    <string name="temp_account_email_label">Почта (Mail.tm)</string>
+    <string name="temp_account_password_label">Пароль</string>
+    <string name="temp_account_identity_label">Имя и логин</string>
+    <string name="temp_account_autofill_btn">Автозаполнить форму</string>
+    <string name="temp_account_copy_email_btn">Копировать почту</string>
+    <string name="temp_account_copy_password_btn">Копировать пароль</string>
+    <string name="temp_account_email_copied">Почта скопирована</string>
+    <string name="temp_account_password_copied">Пароль скопирован</string>
+    <string name="temp_account_toggle_password_cd">Показать или скрыть пароль</string>
+    <string name="temp_account_autofill_success">Поля формы заполнены (%1$d)</string>
+    <string name="temp_account_autofill_none">Поля формы не найдены — скопируйте данные вручную</string>
+    <string name="temp_account_autofill_start_page">Откройте сайт с формой регистрации для автозаполнения</string>
+    <string name="temp_account_inbox_title">Входящие письма</string>
+    <string name="temp_account_inbox_auto_badge">Авто • 5 сек</string>
+    <string name="temp_account_inbox_refresh_cd">Проверить письма</string>
+    <string name="temp_account_inbox_empty">Писем пока нет — ждём подтверждение регистрации…</string>
+    <string name="temp_account_insert_code_format">Вставить код: %1$s</string>
+    <string name="temp_account_open_confirm_link">Открыть ссылку подтверждения</string>
+    <string name="temp_account_code_filled">Код %1$s вставлен в форму</string>
+    <string name="temp_account_code_copied_fallback">Поле для кода не найдено — код %1$s скопирован</string>
+    <string name="temp_account_pill_code_format">Код: %1$s</string>
+    <string name="temp_account_pill_inbox_count">Почта (%1$d)</string>
+    <string name="temp_account_pill_label">Врем. аккаунт</string>
+    <string name="temp_account_new_account_btn">Новый</string>
+
+    <!-- Profiles Screen Tabs: Profiles & Accounts -->
+    <string name="profiles_tab_profiles">Профили</string>
+    <string name="profiles_tab_accounts">Аккаунты (%1$d)</string>
+    <string name="accounts_create_action">Создать временный аккаунт</string>
+    <string name="accounts_empty_title">Нет сохранённых аккаунтов</string>
+    <string name="accounts_empty_subtitle">Создайте временный аккаунт Mail.tm — он автоматически получит свой изолированный контейнер GeckoView и сохранится здесь для быстрого переключения.</string>
+    <string name="accounts_site_unassigned">Сайт ещё не привязан</string>
+    <string name="accounts_open_container_btn">Открыть контейнер</string>
+    <string name="accounts_open_mail_btn">Почта</string>
+    <string name="accounts_delete_cd">Удалить аккаунт</string>
+    <string name="accounts_copy_email_cd">Копировать почту</string>
+    <string name="accounts_copy_password_cd">Копировать пароль</string>
 </resources>

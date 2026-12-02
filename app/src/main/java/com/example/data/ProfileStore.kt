@@ -22,7 +22,8 @@ data class PersistedCloakState(
     val settings: BrowserSettings,
     val bookmarks: List<BookmarkItem>,
     val hasSavedBookmarks: Boolean,
-    val history: List<HistoryEntry>
+    val history: List<HistoryEntry>,
+    val tempAccounts: List<TempAccountRecord> = emptyList()
 )
 
 class ProfileStore(private val context: Context) {
@@ -31,6 +32,7 @@ class ProfileStore(private val context: Context) {
     private val activeIdKey = stringPreferencesKey("active_profile_id")
     private val bookmarksKey = stringPreferencesKey("saved_bookmarks_json")
     private val historyKey = stringPreferencesKey("saved_history_json")
+    private val tempAccountsKey = stringPreferencesKey("saved_temp_accounts_json")
 
     private val themeModeKey = stringPreferencesKey("settings_theme_mode")
     private val accentColorKey = stringPreferencesKey("settings_accent_color")
@@ -168,13 +170,25 @@ class ProfileStore(private val context: Context) {
             }.getOrDefault(emptyList())
         }.orEmpty()
 
+        val tempAccounts = prefs.getSafeStringOrNull(tempAccountsKey)?.let { raw ->
+            runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        TempAccountRecord.fromJson(arr.getJSONObject(i))?.let { add(it) }
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }.orEmpty()
+
         return PersistedCloakState(
             profiles = profiles,
             activeProfileId = prefs.getSafeStringOrNull(activeIdKey),
             settings = settings,
             bookmarks = bookmarks,
             hasSavedBookmarks = rawBookmarks != null,
-            history = history
+            history = history,
+            tempAccounts = tempAccounts
         )
     }
 
@@ -252,6 +266,16 @@ class ProfileStore(private val context: Context) {
             history.take(400).forEach { arr.put(it.toJson()) }
             context.cloakDataStore.edit { prefs ->
                 prefs[historyKey] = arr.toString()
+            }
+        }
+    }
+
+    suspend fun saveTempAccounts(accounts: List<TempAccountRecord>) {
+        runCatching {
+            val arr = JSONArray()
+            accounts.take(60).forEach { arr.put(it.toJson()) }
+            context.cloakDataStore.edit { prefs ->
+                prefs[tempAccountsKey] = arr.toString()
             }
         }
     }

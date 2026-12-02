@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChromeReaderMode
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -77,6 +79,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -272,16 +275,16 @@ internal fun BrowserTopBar(
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = if (isIncognito) {
-                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f)
+                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.42f)
             } else {
-                MaterialTheme.colorScheme.surfaceContainerHigh
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f)
             },
             border = BorderStroke(
                 width = if (isFocused) 1.5.dp else 1.dp,
                 color = when {
                     isFocused -> MaterialTheme.colorScheme.primary
                     isIncognito -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f)
-                    else -> MaterialTheme.colorScheme.outlineVariant
+                    else -> Color.White.copy(alpha = 0.14f)
                 }
             ),
             modifier = Modifier
@@ -532,6 +535,8 @@ internal fun BrowserToolbar(
     tabCount: Int,
     aiEnabled: Boolean,
     appLockEnabled: Boolean,
+    hasActiveTempAccount: Boolean,
+    isCreatingTempAccount: Boolean,
     activeProfile: DeviceProfile?,
     onBack: () -> Unit,
     onForward: () -> Unit,
@@ -543,6 +548,8 @@ internal fun BrowserToolbar(
     onOpenProfileSheet: () -> Unit,
     onOpenProfilesTab: () -> Unit,
     onOpenSettingsTab: () -> Unit,
+    onCreateTempAccount: () -> Unit,
+    onOpenTempAccountPanel: () -> Unit,
     onToggleTranslateRu: () -> Unit,
     onToggleReaderMode: () -> Unit,
     onFindInPage: () -> Unit,
@@ -550,13 +557,13 @@ internal fun BrowserToolbar(
     onNewTab: () -> Unit,
     onNewIncognitoTab: () -> Unit,
     onToggleDesktopMode: () -> Unit,
-    onLockApp: () -> Unit
+    onLockApp: () -> Unit,
+    containerColor: Color = Color.Transparent
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+        color = containerColor
     ) {
         Row(
             modifier = Modifier
@@ -874,6 +881,48 @@ internal fun BrowserToolbar(
                         },
                         modifier = Modifier.testTag("browser_menu_desktop")
                     )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (isCreatingTempAccount) {
+                                    stringResource(R.string.temp_account_creating)
+                                } else {
+                                    stringResource(R.string.browser_menu_create_temp_account)
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.AlternateEmail,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        enabled = !isCreatingTempAccount,
+                        onClick = {
+                            menuExpanded = false
+                            onCreateTempAccount()
+                        },
+                        modifier = Modifier.testTag("browser_menu_create_temp_account")
+                    )
+                    if (hasActiveTempAccount) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.browser_menu_open_temp_panel)) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.MarkEmailUnread,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenTempAccountPanel()
+                            },
+                            modifier = Modifier.testTag("browser_menu_open_temp_panel")
+                        )
+                    }
                     HorizontalDivider()
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.browser_menu_open_profiles)) },

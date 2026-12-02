@@ -54,8 +54,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,10 +92,16 @@ fun ProfilesScreen(
     onDeleteProfile: (String) -> Unit,
     onOpenBrowser: () -> Unit,
     onInspectActiveProfile: () -> Unit,
+    onCreateTempAccount: () -> Unit = {},
+    onActivateTempAccount: (String) -> Unit = {},
+    onOpenTempAccountInbox: (String) -> Unit = {},
+    onDeleteTempAccount: (String) -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val activeProfile = state.activeProfile
     var proxyDialogProfileId by remember { mutableStateOf<String?>(null) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -106,103 +114,152 @@ fun ProfilesScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item(key = "hero_banner") {
-                ActiveProfileHeroCard(
-                    activeProfile = activeProfile,
-                    isDetectingIp = state.isDetectingIp,
-                    onOpenBrowser = onOpenBrowser,
-                    onRefreshIp = onAutoDetectIp,
-                    onInspect = onInspectActiveProfile
+            item(key = "profiles_mode_tabs") {
+                ProfilesModeTabBar(
+                    selectedTab = selectedTab,
+                    accountsCount = state.tempAccounts.size,
+                    onSelectTab = { selectedTab = it }
                 )
             }
 
-            item(key = "vpn_proxy_hint") {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+            if (selectedTab == 0) {
+                item(key = "hero_banner") {
+                    ActiveProfileHeroCard(
+                        activeProfile = activeProfile,
+                        isDetectingIp = state.isDetectingIp,
+                        onOpenBrowser = onOpenBrowser,
+                        onRefreshIp = onAutoDetectIp,
+                        onInspect = onInspectActiveProfile
+                    )
+                }
+
+                item(key = "create_temp_account_shortcut") {
+                    CreateTempAccountBannerButton(
+                        isCreating = state.isCreatingTempAccount,
+                        onClick = onCreateTempAccount
+                    )
+                }
+
+                item(key = "vpn_proxy_hint") {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier
-                                .padding(top = 2.dp)
-                                .size(18.dp)
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.profiles_vpn_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                item(key = "region_generator") {
+                    RegionGeneratorSection(
+                        selectedCountryCode = state.selectedCountryCode,
+                        selectedDeviceCategory = state.selectedDeviceCategoryFilter,
+                        selectedBrowser = state.selectedBrowserFilter,
+                        isDetectingIp = state.isDetectingIp,
+                        onSelectCountry = onSelectCountry,
+                        onSelectDeviceCategory = onSelectDeviceCategory,
+                        onSelectBrowser = onSelectBrowser,
+                        onAutoDetectIp = onAutoDetectIp,
+                        onGenerateProfile = onGenerateProfile
+                    )
+                }
+
+                item(key = "sessions_header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.profiles_active_sessions),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = stringResource(R.string.profiles_vpn_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "${state.profiles.size}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = MaterialTheme.colorScheme.secondary
                         )
                     }
                 }
-            }
 
-            item(key = "region_generator") {
-                RegionGeneratorSection(
-                    selectedCountryCode = state.selectedCountryCode,
-                    selectedDeviceCategory = state.selectedDeviceCategoryFilter,
-                    selectedBrowser = state.selectedBrowserFilter,
-                    isDetectingIp = state.isDetectingIp,
-                    onSelectCountry = onSelectCountry,
-                    onSelectDeviceCategory = onSelectDeviceCategory,
-                    onSelectBrowser = onSelectBrowser,
-                    onAutoDetectIp = onAutoDetectIp,
-                    onGenerateProfile = onGenerateProfile
-                )
-            }
-
-            item(key = "sessions_header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = stringResource(R.string.profiles_active_sessions),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "${state.profiles.size}",
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                }
-            }
-
-            if (state.profiles.isEmpty()) {
-                item(key = "empty_state") {
-                    EmptyProfilesCard()
+                if (state.profiles.isEmpty()) {
+                    item(key = "empty_state") {
+                        EmptyProfilesCard()
+                    }
+                } else {
+                    items(
+                        items = state.profiles,
+                        key = { it.id }
+                    ) { profile ->
+                        ProfileSessionCard(
+                            profile = profile,
+                            isActive = profile.id == state.activeProfileId,
+                            isDetectingIp = state.isDetectingIp && profile.id == state.activeProfileId,
+                            canDelete = state.profiles.size > 1,
+                            onSelect = { onActivateProfile(profile.id) },
+                            onRefreshIp = {
+                                if (profile.id != state.activeProfileId) {
+                                    onActivateProfile(profile.id)
+                                }
+                                onAutoDetectIp()
+                            },
+                            onRegenerate = { onRegenerateProfile(profile.id) },
+                            onEditProxy = { proxyDialogProfileId = profile.id },
+                            onDelete = { onDeleteProfile(profile.id) }
+                        )
+                    }
                 }
             } else {
-                items(
-                    items = state.profiles,
-                    key = { it.id }
-                ) { profile ->
-                    ProfileSessionCard(
-                        profile = profile,
-                        isActive = profile.id == state.activeProfileId,
-                        isDetectingIp = state.isDetectingIp && profile.id == state.activeProfileId,
-                        canDelete = state.profiles.size > 1,
-                        onSelect = { onActivateProfile(profile.id) },
-                        onRefreshIp = {
-                            if (profile.id != state.activeProfileId) {
-                                onActivateProfile(profile.id)
-                            }
-                            onAutoDetectIp()
-                        },
-                        onRegenerate = { onRegenerateProfile(profile.id) },
-                        onEditProxy = { proxyDialogProfileId = profile.id },
-                        onDelete = { onDeleteProfile(profile.id) }
+                // Accounts Tab (Multi-Account Container Manager)
+                item(key = "accounts_create_button") {
+                    CreateTempAccountBannerButton(
+                        isCreating = state.isCreatingTempAccount,
+                        onClick = onCreateTempAccount
                     )
+                }
+
+                if (state.tempAccounts.isEmpty()) {
+                    item(key = "accounts_empty") {
+                        EmptyAccountsCard()
+                    }
+                } else {
+                    items(
+                        items = state.tempAccounts,
+                        key = { "account_${it.id}" }
+                    ) { account ->
+                        val linkedProfile = state.profiles.firstOrNull {
+                            it.id == account.containerProfileId
+                        }
+                        SavedTempAccountCard(
+                            account = account,
+                            linkedProfile = linkedProfile,
+                            isActiveContainer = account.containerProfileId == state.activeProfileId,
+                            onOpenContainer = { onActivateTempAccount(account.id) },
+                            onOpenInbox = { onOpenTempAccountInbox(account.id) },
+                            onDelete = { onDeleteTempAccount(account.id) },
+                            onShowMessage = onShowMessage
+                        )
+                    }
                 }
             }
 

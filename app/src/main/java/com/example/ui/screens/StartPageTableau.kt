@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -87,6 +88,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -170,7 +172,9 @@ internal fun StartPageTableau(
     onEditBookmark: (BookmarkItem) -> Unit,
     onRemoveBookmark: (String) -> Unit,
     onOpenHistory: () -> Unit,
-    onOpenProfileSheet: () -> Unit
+    onOpenProfileSheet: () -> Unit,
+    contentPaddingTop: Dp = 14.dp,
+    contentPaddingBottom: Dp = 14.dp
 ) {
     val isDarkTheme = isCloakDarkTheme(settings.themeMode)
     val hasRichWallpaper = isIncognito || settings.startPageWallpaper != StartPageWallpaper.CLEAN
@@ -274,8 +278,14 @@ internal fun StartPageTableau(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp)
-                .align(Alignment.TopCenter),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+                .align(Alignment.TopCenter)
+                .imePadding(),
+            contentPadding = PaddingValues(
+                start = 18.dp,
+                end = 18.dp,
+                top = contentPaddingTop,
+                bottom = contentPaddingBottom
+            ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Top bar: Quick History button & Incognito / Brand row
