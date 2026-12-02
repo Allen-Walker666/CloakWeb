@@ -208,15 +208,8 @@ fun BrowserScreen(
     var lastAppliedWipeNonce by remember { mutableStateOf(state.sessionWipeNonce) }
     var lastAppliedIncognitoCleanupNonce by remember { mutableStateOf(state.incognitoCleanupNonce) }
 
-    // Ensure singleton GeckoRuntime is initialized strictly once per process
-    val geckoRuntime = remember(context.applicationContext) {
-        GeckoEngineManager.getOrCreateRuntime(
-            context = context.applicationContext,
-            settings = state.settings,
-            activeProfile = activeProfile
-        )
-    }
-
+    // GeckoRuntime is created lazily on first web session open to keep cold Start Page launch fast
+    // and avoid unnecessary native Gecko library loading while on the Start Page.
     LaunchedEffect(Unit) {
         onDocumentStartSupported(true)
     }
@@ -695,7 +688,12 @@ fun BrowserScreen(
             }
         }
 
-        session.open(geckoRuntime)
+        val runtime = GeckoEngineManager.getOrCreateRuntime(
+            context = context.applicationContext,
+            settings = currentSettings,
+            activeProfile = profile
+        )
+        session.open(runtime)
         GeckoEngineManager.attachTextExtractor(session)
         sessionPool[tabId] = holder
         return holder

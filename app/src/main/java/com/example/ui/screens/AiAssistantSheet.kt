@@ -9,8 +9,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -103,7 +101,6 @@ private sealed interface AiErrorBanner {
     data class General(val message: String, val showSettingsAction: Boolean = false) : AiErrorBanner
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AiAssistantSheet(
     activeTab: BrowserTab,
@@ -609,10 +606,12 @@ fun AiAssistantSheet(
                             stringResource(R.string.ai_cloak_quick_containers),
                             stringResource(R.string.ai_cloak_quick_desktop)
                         )
-                        FlowRow(
+                        Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
                         ) {
                             quickPrompts.forEachIndexed { idx, promptText ->
                                 AssistChip(
@@ -660,10 +659,12 @@ fun AiAssistantSheet(
                                 )
                             }
                         }
-                        FlowRow(
+                        Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
                         ) {
                             FilledTonalButton(
                                 onClick = { runSummarizePage() },
@@ -781,9 +782,12 @@ fun AiAssistantSheet(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     if (msg.suggestedQueries.isNotEmpty()) {
-                                        FlowRow(
+                                        Row(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState())
                                         ) {
                                             msg.suggestedQueries.forEach { sq ->
                                                 AssistChip(
