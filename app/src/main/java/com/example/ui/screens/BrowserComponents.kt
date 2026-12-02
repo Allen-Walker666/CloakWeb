@@ -3,7 +3,8 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FindInPage
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
@@ -82,7 +84,9 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -101,25 +105,27 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import kotlin.math.abs
 
 internal data class WebContextTarget(
-    val openUrl: String,
-    val downloadUrl: String,
-    val isImage: Boolean
+    val linkUrl: String?,
+    val imageUrl: String?
 )
 
 @Composable
 internal fun WebContextMenuDialog(
     target: WebContextTarget,
     onOpenNewTab: (String) -> Unit,
+    onOpenInNewContainer: (String) -> Unit,
     onCopyLink: (String) -> Unit,
-    onDownload: (String) -> Unit,
+    onDownloadImage: (String) -> Unit,
+    onOpenImageNewTab: (String) -> Unit,
     onShare: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val headerUrl = target.linkUrl ?: target.imageUrl.orEmpty()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = target.openUrl,
+                text = headerUrl,
                 style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
@@ -131,42 +137,69 @@ internal fun WebContextMenuDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                ContextMenuRow(
-                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                    label = stringResource(R.string.browser_context_open_new_tab),
-                    testTag = "context_open_new_tab",
-                    onClick = {
-                        onDismiss()
-                        onOpenNewTab(target.openUrl)
-                    }
-                )
-                ContextMenuRow(
-                    icon = Icons.Rounded.ContentCopy,
-                    label = stringResource(R.string.browser_context_copy_link),
-                    testTag = "context_copy_link",
-                    onClick = {
-                        onDismiss()
-                        onCopyLink(target.openUrl)
-                    }
-                )
-                ContextMenuRow(
-                    icon = Icons.Rounded.Download,
-                    label = stringResource(R.string.browser_context_download),
-                    testTag = "context_download",
-                    onClick = {
-                        onDismiss()
-                        onDownload(target.downloadUrl)
-                    }
-                )
-                ContextMenuRow(
-                    icon = Icons.Rounded.Share,
-                    label = stringResource(R.string.browser_context_share),
-                    testTag = "context_share",
-                    onClick = {
-                        onDismiss()
-                        onShare(target.openUrl)
-                    }
-                )
+                if (target.imageUrl != null) {
+                    ContextMenuRow(
+                        icon = Icons.Rounded.Download,
+                        label = stringResource(R.string.browser_context_download_image),
+                        testTag = "context_download_image",
+                        onClick = {
+                            onDismiss()
+                            onDownloadImage(target.imageUrl)
+                        }
+                    )
+                    ContextMenuRow(
+                        icon = Icons.Rounded.Image,
+                        label = stringResource(R.string.browser_context_open_image_new_tab),
+                        testTag = "context_open_image_new_tab",
+                        onClick = {
+                            onDismiss()
+                            onOpenImageNewTab(target.imageUrl)
+                        }
+                    )
+                }
+
+                if (target.linkUrl != null) {
+                    ContextMenuRow(
+                        icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                        label = stringResource(R.string.browser_context_open_new_tab),
+                        testTag = "context_open_new_tab",
+                        onClick = {
+                            onDismiss()
+                            onOpenNewTab(target.linkUrl)
+                        }
+                    )
+                    ContextMenuRow(
+                        icon = Icons.Rounded.Shield,
+                        label = stringResource(R.string.browser_context_open_new_container),
+                        testTag = "context_open_new_container",
+                        onClick = {
+                            onDismiss()
+                            onOpenInNewContainer(target.linkUrl)
+                        }
+                    )
+                    ContextMenuRow(
+                        icon = Icons.Rounded.ContentCopy,
+                        label = stringResource(R.string.browser_context_copy_link),
+                        testTag = "context_copy_link",
+                        onClick = {
+                            onDismiss()
+                            onCopyLink(target.linkUrl)
+                        }
+                    )
+                }
+
+                val shareUrl = target.linkUrl ?: target.imageUrl
+                if (shareUrl != null) {
+                    ContextMenuRow(
+                        icon = Icons.Rounded.Share,
+                        label = stringResource(R.string.browser_context_share),
+                        testTag = "context_share",
+                        onClick = {
+                            onDismiss()
+                            onShare(shareUrl)
+                        }
+                    )
+                }
             }
         },
         confirmButton = {},
@@ -225,6 +258,8 @@ internal fun BrowserTopBar(
     isDesktopMode: Boolean,
     tabCount: Int,
     searchEngineName: String,
+    activeProfile: DeviceProfile? = null,
+    onProfileBadgeClick: () -> Unit = {},
     onAddressChange: (TextFieldValue) -> Unit,
     onFocusChange: (Boolean) -> Unit,
     onSubmit: () -> Unit,
@@ -236,7 +271,7 @@ internal fun BrowserTopBar(
     onSwipePrevTab: () -> Unit
 ) {
     val density = LocalDensity.current
-    val horizontalThresholdPx = remember(density) { with(density) { 56.dp.toPx() } }
+    val horizontalThresholdPx = remember(density) { with(density) { 48.dp.toPx() } }
     val downThresholdPx = remember(density) { with(density) { 42.dp.toPx() } }
 
     Row(
@@ -244,29 +279,42 @@ internal fun BrowserTopBar(
             .fillMaxWidth()
             .pointerInput(isFocused, tabCount) {
                 if (isFocused) return@pointerInput
-                var totalX = 0f
-                var totalY = 0f
-                detectDragGestures(
-                    onDragStart = {
-                        totalX = 0f
-                        totalY = 0f
-                    },
-                    onDragEnd = {
-                        if (abs(totalX) > abs(totalY) && abs(totalX) >= horizontalThresholdPx) {
-                            if (totalX < 0f) onSwipeNextTab() else onSwipePrevTab()
-                        } else if (totalY >= downThresholdPx && totalY > abs(totalX)) {
-                            onOpenTabs()
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(
+                        requireUnconsumed = false,
+                        pass = PointerEventPass.Initial
+                    )
+                    var totalX = 0f
+                    var totalY = 0f
+                    var lockedHorizontal = false
+                    var lockedDown = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (lockedHorizontal && tabCount > 1 && abs(totalX) >= horizontalThresholdPx) {
+                                if (totalX < 0f) onSwipeNextTab() else onSwipePrevTab()
+                            } else if (lockedDown && totalY >= downThresholdPx && totalY > abs(totalX)) {
+                                onOpenTabs()
+                            }
+                            break
                         }
-                    },
-                    onDragCancel = {
-                        totalX = 0f
-                        totalY = 0f
-                    },
-                    onDrag = { _, dragAmount ->
-                        totalX += dragAmount.x
-                        totalY += dragAmount.y
+                        val delta = change.positionChange()
+                        totalX += delta.x
+                        totalY += delta.y
+                        if (!lockedHorizontal && !lockedDown) {
+                            if (tabCount > 1 && abs(totalX) > touchSlop && abs(totalX) > abs(totalY) * 1.2f) {
+                                lockedHorizontal = true
+                            } else if (totalY > touchSlop && totalY > abs(totalX) * 1.4f) {
+                                lockedDown = true
+                            }
+                        }
+                        if (lockedHorizontal || lockedDown) {
+                            change.consume()
+                        }
                     }
-                )
+                }
             }
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -294,24 +342,75 @@ internal fun BrowserTopBar(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 14.dp, end = 6.dp),
+                    .padding(start = 10.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(
-                    imageVector = when {
-                        isIncognito -> Icons.Rounded.VisibilityOff
-                        isStartPage -> Icons.Rounded.Search
-                        else -> Icons.Rounded.Lock
-                    },
-                    contentDescription = null,
-                    tint = when {
-                        isIncognito -> MaterialTheme.colorScheme.tertiary
-                        isStartPage -> MaterialTheme.colorScheme.onSurfaceVariant
-                        else -> MaterialTheme.colorScheme.primary
-                    },
-                    modifier = Modifier.size(18.dp)
-                )
+                if (!isFocused && activeProfile != null) {
+                    val profileBadgeCd = stringResource(R.string.browser_profile_badge_cd)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isIncognito) {
+                            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.8f)
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isIncognito) {
+                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                            }
+                        ),
+                        modifier = Modifier
+                            .clickable(
+                                onClickLabel = profileBadgeCd,
+                                onClick = onProfileBadgeClick
+                            )
+                            .testTag("browser_top_profile_badge")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = activeProfile.locale.flag,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Text(
+                                text = activeProfile.locale.countryCode,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = if (isIncognito) {
+                                    MaterialTheme.colorScheme.tertiary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    Icon(
+                        imageVector = when {
+                            isIncognito -> Icons.Rounded.VisibilityOff
+                            isStartPage -> Icons.Rounded.Search
+                            else -> Icons.Rounded.Lock
+                        },
+                        contentDescription = null,
+                        tint = when {
+                            isIncognito -> MaterialTheme.colorScheme.tertiary
+                            isStartPage -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> MaterialTheme.colorScheme.primary
+                        },
+                        modifier = Modifier
+                            .padding(start = 4.dp)
+                            .size(18.dp)
+                    )
+                }
 
                 if (isDesktopMode && !isStartPage) {
                     Surface(

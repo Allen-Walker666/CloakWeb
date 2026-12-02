@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -35,14 +36,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.DeviceProfile
+import com.example.data.IpGeoResult
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfilePassportSheet(
     profile: DeviceProfile,
+    liveConnectionGeo: IpGeoResult? = null,
+    isCheckingConnectionIp: Boolean = false,
+    connectionIpError: String? = null,
+    onCheckConnectionIp: () -> Unit = {},
     onDismiss: () -> Unit,
     onRegenerate: () -> Unit,
+    onOpenProfiles: () -> Unit = {},
     onOpenSettings: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -105,6 +112,14 @@ fun ProfilePassportSheet(
                 }
             }
 
+            CurrentConnectionIpCard(
+                geo = liveConnectionGeo,
+                isChecking = isCheckingConnectionIp,
+                errorMessage = connectionIpError,
+                activeProfileTimezone = profile.locale.timezone,
+                onCheckIp = onCheckConnectionIp
+            )
+
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -155,8 +170,27 @@ fun ProfilePassportSheet(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenProfiles()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("sheet_open_profiles_button"),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text(stringResource(R.string.nav_profiles))
+                }
                 OutlinedButton(
                     onClick = {
                         onDismiss()
@@ -173,28 +207,29 @@ fun ProfilePassportSheet(
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.size(8.dp))
+                    Spacer(modifier = Modifier.size(6.dp))
                     Text(stringResource(R.string.nav_settings))
                 }
-                Button(
-                    onClick = onRegenerate,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("sheet_regenerate_button"),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    )
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.size(8.dp))
-                    Text(stringResource(R.string.sheet_regenerate))
-                }
+            }
+
+            Button(
+                onClick = onRegenerate,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("sheet_regenerate_button"),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.size(8.dp))
+                Text(stringResource(R.string.sheet_regenerate))
             }
         }
     }

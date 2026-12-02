@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -23,7 +24,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
@@ -34,12 +37,14 @@ import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VpnLock
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -75,6 +80,7 @@ import com.example.data.AndroidProfileGenerator
 import com.example.data.BrowserFilter
 import com.example.data.DeviceCategoryFilter
 import com.example.data.DeviceProfile
+import com.example.data.IpGeoResult
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.viewmodel.CloakUiState
 
@@ -97,8 +103,12 @@ fun ProfilesScreen(
     onOpenTempAccountInbox: (String) -> Unit = {},
     onDeleteTempAccount: (String) -> Unit = {},
     onShowMessage: (String) -> Unit = {},
+    onCheckConnectionIp: () -> Unit = {},
+    onBack: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    BackHandler(onBack = onBack)
+
     val activeProfile = state.activeProfile
     var proxyDialogProfileId by remember { mutableStateOf<String?>(null) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -114,6 +124,35 @@ fun ProfilesScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            item(key = "profiles_top_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("profiles_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.profiles_back_cd),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.profiles_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
             item(key = "profiles_mode_tabs") {
                 ProfilesModeTabBar(
                     selectedTab = selectedTab,
@@ -123,6 +162,16 @@ fun ProfilesScreen(
             }
 
             if (selectedTab == 0) {
+                item(key = "current_connection_ip_card") {
+                    CurrentConnectionIpCard(
+                        geo = state.liveConnectionGeo,
+                        isChecking = state.isCheckingConnectionIp,
+                        errorMessage = state.connectionIpError,
+                        activeProfileTimezone = activeProfile?.locale?.timezone,
+                        onCheckIp = onCheckConnectionIp
+                    )
+                }
+
                 item(key = "hero_banner") {
                     ActiveProfileHeroCard(
                         activeProfile = activeProfile,
@@ -279,6 +328,186 @@ fun ProfilesScreen(
             onSave = { newProxy -> onUpdateProxy(editingProfile.id, newProxy) },
             onDismiss = { proxyDialogProfileId = null }
         )
+    }
+}
+
+@Composable
+internal fun CurrentConnectionIpCard(
+    geo: IpGeoResult?,
+    isChecking: Boolean,
+    errorMessage: String?,
+    activeProfileTimezone: String?,
+    onCheckIp: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(
+            1.dp,
+            if (geo != null) {
+                MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        ),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Router,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.profiles_connection_card_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                FilledTonalButton(
+                    onClick = onCheckIp,
+                    enabled = !isChecking,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(38.dp)
+                        .testTag("check_connection_ip_button"),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                ) {
+                    if (isChecking) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.profiles_check_ip_loading),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Public,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.profiles_check_ip_button),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            } else if (geo != null) {
+                val locationLine = buildString {
+                    if (geo.flagEmoji.isNotBlank()) {
+                        append(geo.flagEmoji)
+                        append(' ')
+                    }
+                    append(geo.countryNameEn.ifBlank { geo.countryCode })
+                    if (geo.city.isNotBlank()) {
+                        append(" • ")
+                        append(geo.city)
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "${geo.ip}  •  $locationLine",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (geo.isp.isNotBlank()) {
+                        Text(
+                            text = "${stringResource(R.string.profiles_connection_isp_label)}: ${geo.isp}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (!activeProfileTimezone.isNullOrBlank() && geo.timezoneId.isNotBlank()) {
+                        val tzMatches = activeProfileTimezone.equals(geo.timezoneId, ignoreCase = true)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (tzMatches) {
+                                    Icons.Rounded.CheckCircle
+                                } else {
+                                    Icons.Rounded.WarningAmber
+                                },
+                                contentDescription = null,
+                                tint = if (tzMatches) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.tertiary
+                                },
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (tzMatches) {
+                                    stringResource(R.string.profiles_connection_tz_match)
+                                } else {
+                                    stringResource(
+                                        R.string.profiles_connection_tz_mismatch,
+                                        activeProfileTimezone,
+                                        geo.timezoneId
+                                    )
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (tzMatches) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.tertiary
+                                }
+                            )
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = stringResource(R.string.profiles_connection_empty_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 

@@ -90,6 +90,7 @@ object GeckoEngineManager {
     )
     private val pendingExtractions = ConcurrentHashMap<String, CompletableDeferred<String>>()
     private val pendingFormActions = ConcurrentHashMap<String, CompletableDeferred<Int>>()
+    private val pendingCookieExtractions = ConcurrentHashMap<String, CompletableDeferred<Pair<String, String>>>()
 
     @Synchronized
     fun getOrCreateRuntime(
@@ -112,11 +113,12 @@ object GeckoEngineManager {
         val contentBlockingSettings = ContentBlocking.Settings.Builder()
             .antiTracking(
                 if (settings.adBlockEnabled) {
-                    ContentBlocking.AntiTracking.DEFAULT
+                    ContentBlocking.AntiTracking.STRICT
                 } else {
                     ContentBlocking.AntiTracking.NONE
                 }
             )
+            .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
             .cookieBehavior(resolveCookieBehavior(settings))
             .build()
 
@@ -208,6 +210,13 @@ object GeckoEngineManager {
                                         val reqId = json.optString("requestId", "")
                                         val filledCount = json.optInt("filledCount", 0)
                                         pendingFormActions.remove(reqId)?.complete(filledCount)
+                                    }
+
+                                    "cookies_result" -> {
+                                        val reqId = json.optString("requestId", "")
+                                        val host = json.optString("host", "").trim().lowercase()
+                                        val cookie = json.optString("cookie", "").trim()
+                                        pendingCookieExtractions.remove(reqId)?.complete(host to cookie)
                                     }
                                 }
                             }
@@ -313,6 +322,42 @@ object GeckoEngineManager {
         }
     }
 
+    /**
+     * Extracts `document.cookie` from [session] ONLY if the active document's hostname matches
+     * [targetUrl]'s hostname (exact match or parent domain), preventing cross-origin cookie leaks
+     * when handing off downloads to Android's [android.app.DownloadManager].
+     */
+    suspend fun extractSameOriginCookies(
+        session: GeckoSession,
+        targetUrl: String,
+        timeoutMs: Long = 1_000L
+    ): String? {
+        val targetHost = runCatching { Uri.parse(targetUrl).host?.lowercase() }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: return null
+        val port = sessionPorts[session] ?: return null
+        val reqId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<Pair<String, String>>()
+        pendingCookieExtractions[reqId] = deferred
+        return try {
+            val payload = JSONObject().apply {
+                put("type", "get_cookies")
+                put("requestId", reqId)
+            }
+            runCatching { port.postMessage(payload) }.onFailure {
+                pendingCookieExtractions.remove(reqId)
+                return null
+            }
+            val (pageHost, cookie) = withTimeoutOrNull(timeoutMs) { deferred.await() } ?: return null
+            if (pageHost.isBlank() || cookie.isBlank()) return null
+            val sameSite = targetHost == pageHost ||
+                targetHost.endsWith(".$pageHost") ||
+                pageHost.endsWith(".$targetHost")
+            if (sameSite) cookie else null
+        } finally {
+            pendingCookieExtractions.remove(reqId)
+        }
+    }
+
     fun getRuntimeOrNull(): GeckoRuntime? = runtime
 
     fun syncRuntimeSettings(
@@ -340,11 +385,12 @@ object GeckoEngineManager {
             rtSettings.fontSizeFactor = settings.textZoomPercent / 100f
             rtSettings.contentBlocking.setAntiTracking(
                 if (settings.adBlockEnabled && !googleAuthCookieBypassActive) {
-                    ContentBlocking.AntiTracking.DEFAULT
+                    ContentBlocking.AntiTracking.STRICT
                 } else {
                     ContentBlocking.AntiTracking.NONE
                 }
             )
+            rtSettings.contentBlocking.setSafeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
             rtSettings.contentBlocking.setCookieBehavior(
                 if (googleAuthCookieBypassActive) {
                     ContentBlocking.CookieBehavior.ACCEPT_ALL

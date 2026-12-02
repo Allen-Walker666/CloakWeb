@@ -159,8 +159,8 @@ fun BrowserScreen(
     onShowTempAccountPanel: (Boolean) -> Unit = {},
     onRefreshTempInbox: (Boolean) -> Unit = {},
     onBindTempAccountDomain: (String?) -> Unit = {},
+    onOpenUrlInNewContainer: (String) -> Unit = {},
     onExternalActivityLaunch: () -> Unit = {},
-    externalBottomBarPadding: Dp = 0.dp,
     onAddressBarFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -376,7 +376,9 @@ fun BrowserScreen(
         url: String,
         userAgent: String?,
         contentDisposition: String?,
-        mimeType: String?
+        mimeType: String?,
+        cookies: String? = null,
+        referer: String? = null
     ) {
         val parsedUri = runCatching { Uri.parse(url) }.getOrNull()
         val scheme = parsedUri?.scheme?.lowercase()
@@ -400,13 +402,26 @@ fun BrowserScreen(
             return
         }
 
+        val cleanUa = userAgent?.replace("\r", "")?.replace("\n", "")?.trim()
+        val cleanCookies = cookies?.replace("\r", "")?.replace("\n", "")?.trim()
+        val cleanReferer = referer?.takeIf { isHttpOrHttps(it) }
+            ?.replace("\r", "")
+            ?.replace("\n", "")
+            ?.trim()
+
         val enqueued = runCatching {
             val req = DownloadManager.Request(parsedUri).apply {
                 if (!mimeType.isNullOrBlank()) {
-                    setMimeType(mimeType)
+                    setMimeType(mimeType.substringBefore(';').trim())
                 }
-                if (!userAgent.isNullOrBlank()) {
-                    addRequestHeader("User-Agent", userAgent)
+                if (!cleanUa.isNullOrBlank()) {
+                    addRequestHeader("User-Agent", cleanUa)
+                }
+                if (!cleanCookies.isNullOrBlank()) {
+                    addRequestHeader("Cookie", cleanCookies)
+                }
+                if (!cleanReferer.isNullOrBlank()) {
+                    addRequestHeader("Referer", cleanReferer)
                 }
                 setTitle(safeFileName)
                 setDescription(parsedUri.host ?: url)
@@ -432,6 +447,45 @@ fun BrowserScreen(
             )
         } else {
             currentShowMessageCallback(downloadFailedMsg)
+        }
+    }
+
+    fun startAuthenticatedDownload(
+        session: GeckoSession?,
+        url: String,
+        contentDisposition: String?,
+        mimeType: String?,
+        referer: String?,
+        headerCookie: String? = null
+    ) {
+        if (!isHttpOrHttps(url)) {
+            currentBlockedCallback()
+            return
+        }
+        val ua = currentProfile?.let { p ->
+            DeepMaskingScriptBuilder.effectiveUserAgent(p, currentSettings.desktopMode)
+        }
+        coroutineScope.launch {
+            val resolvedCookies = headerCookie?.takeIf { it.isNotBlank() }
+                ?: session?.let {
+                    GeckoEngineManager.extractSameOriginCookies(
+                        session = it,
+                        targetUrl = url,
+                        timeoutMs = 1_500L
+                    )
+                }
+                ?: runCatching {
+                    android.webkit.CookieManager.getInstance().getCookie(url)
+                }.getOrNull()
+
+            enqueueSystemDownload(
+                url = url,
+                userAgent = ua,
+                contentDisposition = contentDisposition,
+                mimeType = mimeType,
+                cookies = resolvedCookies,
+                referer = referer
+            )
         }
     }
 
@@ -949,10 +1003,15 @@ fun BrowserScreen(
                 val contentType = response.headers["Content-Type"] ?: response.headers["content-type"]
                 val contentDisposition = response.headers["Content-Disposition"]
                     ?: response.headers["content-disposition"]
-                val ua = currentProfile?.let { p ->
-                    DeepMaskingScriptBuilder.effectiveUserAgent(p, currentSettings.desktopMode)
-                }
-                enqueueSystemDownload(url, ua, contentDisposition, contentType)
+                val headerCookie = response.headers["Cookie"] ?: response.headers["cookie"]
+                startAuthenticatedDownload(
+                    session = session,
+                    url = url,
+                    contentDisposition = contentDisposition,
+                    mimeType = contentType,
+                    referer = holder.currentUrl.takeIf { isHttpOrHttps(it) },
+                    headerCookie = headerCookie
+                )
             }
 
             override fun onContextMenu(
@@ -963,14 +1022,10 @@ fun BrowserScreen(
             ) {
                 val link = element.linkUri?.takeIf { isHttpOrHttps(it) }
                 val src = element.srcUri?.takeIf { isHttpOrHttps(it) }
-                val isImage = element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE
-                val openUrl = link ?: src
-                val downloadUrl = if (isImage) (src ?: link) else (link ?: src)
-                if (openUrl != null && downloadUrl != null) {
+                if (link != null || src != null) {
                     contextMenuTarget = WebContextTarget(
-                        openUrl = openUrl,
-                        downloadUrl = downloadUrl,
-                        isImage = isImage
+                        linkUrl = link,
+                        imageUrl = src
                     )
                 }
             }
@@ -1485,7 +1540,7 @@ fun BrowserScreen(
                         onOpenProfileSheet = onOpenProfileSheet,
                         contentPaddingTop = if (showBrowserBars) topOverlayPaddingDp + 12.dp else 14.dp,
                         contentPaddingBottom = if (showBrowserBars) {
-                            bottomOverlayPaddingDp + externalBottomBarPadding + 16.dp
+                            bottomOverlayPaddingDp + 16.dp
                         } else {
                             14.dp
                         }
@@ -1610,6 +1665,8 @@ fun BrowserScreen(
                                     isDesktopMode = state.isDesktopMode,
                                     tabCount = state.tabs.size,
                                     searchEngineName = state.settings.searchEngine.displayName,
+                                    activeProfile = activeProfile,
+                                    onProfileBadgeClick = onOpenProfilesTab,
                                     onAddressChange = { addressFieldValue = it },
                                     onFocusChange = { focused -> isAddressBarFocused = focused },
                                     onSubmit = {
@@ -1718,14 +1775,10 @@ fun BrowserScreen(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .then(
-                        when {
-                            isAddressBarFocused -> {
-                                Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                            }
-                            externalBottomBarPadding > 0.dp -> {
-                                Modifier.padding(bottom = externalBottomBarPadding)
-                            }
-                            else -> Modifier
+                        if (isAddressBarFocused) {
+                            Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                        } else {
+                            Modifier
                         }
                     )
             ) {
@@ -1769,7 +1822,7 @@ fun BrowserScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .then(
-                                if (!isAddressBarFocused && externalBottomBarPadding == 0.dp) {
+                                if (!isAddressBarFocused) {
                                     Modifier.navigationBarsPadding()
                                 } else {
                                     Modifier
@@ -1791,6 +1844,8 @@ fun BrowserScreen(
                                 isDesktopMode = state.isDesktopMode,
                                 tabCount = state.tabs.size,
                                 searchEngineName = state.settings.searchEngine.displayName,
+                                activeProfile = activeProfile,
+                                onProfileBadgeClick = onOpenProfilesTab,
                                 onAddressChange = { addressFieldValue = it },
                                 onFocusChange = { focused -> isAddressBarFocused = focused },
                                 onSubmit = {
@@ -1885,7 +1940,7 @@ fun BrowserScreen(
                     .align(Alignment.BottomEnd)
                     .padding(
                         end = 14.dp,
-                        bottom = bottomOverlayPaddingDp + externalBottomBarPadding + 14.dp
+                        bottom = bottomOverlayPaddingDp + 14.dp
                     )
             )
         }
@@ -1915,17 +1970,22 @@ fun BrowserScreen(
         WebContextMenuDialog(
             target = currentTarget,
             onOpenNewTab = { url -> onOpenNewTabWithUrl(url) },
+            onOpenInNewContainer = { url -> onOpenUrlInNewContainer(url) },
             onCopyLink = { url ->
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 clipboard?.setPrimaryClip(ClipData.newPlainText("CloakWeb URL", url))
                 onShowMessage(linkCopiedMsg)
             },
-            onDownload = { url ->
-                val ua = activeProfile?.let {
-                    DeepMaskingScriptBuilder.effectiveUserAgent(it, state.isDesktopMode)
-                }
-                enqueueSystemDownload(url, ua, null, if (currentTarget.isImage) "image/*" else null)
+            onDownloadImage = { url ->
+                startAuthenticatedDownload(
+                    session = sessionPool[activeTab.id]?.takeIf { !it.closed.get() }?.session,
+                    url = url,
+                    contentDisposition = null,
+                    mimeType = "image/*",
+                    referer = activeTab.url.takeIf { isHttpOrHttps(it) }
+                )
             },
+            onOpenImageNewTab = { url -> onOpenNewTabWithUrl(url) },
             onShare = { url -> shareUrl(url) },
             onDismiss = { contextMenuTarget = null }
         )

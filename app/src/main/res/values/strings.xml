@@ -251,7 +251,7 @@
     <!-- AI Assistant Settings & Sheet (Gemini API) -->
     <string name="settings_section_ai">ИИ-помощник</string>
     <string name="settings_ai_enable_title">Включить ИИ-помощник (Gemini)</string>
-    <string name="settings_ai_enable_desc">Кнопка ИИ на панели браузера для пересказа статей, конспектов YouTube, перевода и чата по странице</string>
+    <string name="settings_ai_enable_desc">Кнопка ИИ на панели браузера для пересказа статей, перевода и чата по странице</string>
     <string name="settings_ai_key_label">Gemini API Key</string>
     <string name="settings_ai_key_placeholder">AIza…</string>
     <string name="settings_ai_key_toggle_cd">Показать или скрыть ключ</string>
@@ -271,7 +271,7 @@
     <string name="ai_sheet_action_youtube">Конспект видео (YouTube)</string>
     <string name="ai_sheet_action_translate">Перевести страницу (ИИ)</string>
     <string name="ai_sheet_youtube_detected">Обнаружено видео YouTube — доступен конспект с таймкодами</string>
-    <string name="ai_sheet_start_page_hint">Откройте любой сайт или видео на YouTube, чтобы сделать выжимку, перевод или задать вопрос по странице.</string>
+    <string name="ai_sheet_start_page_hint">Откройте любой сайт, чтобы сделать выжимку, перевод или задать вопрос по странице.</string>
     <string name="ai_sheet_chat_placeholder">Задайте вопрос по странице…</string>
     <string name="ai_sheet_send_cd">Отправить вопрос</string>
     <string name="ai_sheet_thinking">ИИ анализирует страницу…</string>
@@ -341,7 +341,7 @@
 
     <!-- Wallpaper Gallery & Glassmorphism -->
     <string name="wallpaper_gallery_title">Галерея фонов</string>
-    <string name="wallpaper_gallery_subtitle">Bing Фото дня, HD-обои, ваша галерея и Glassmorphism</string>
+    <string name="wallpaper_gallery_subtitle">Bing Фото дня, AMOLED, градиенты, ваша галерея и Glassmorphism</string>
     <string name="wallpaper_tab_bing">Bing дня</string>
     <string name="wallpaper_tab_picsum">HD-обои</string>
     <string name="wallpaper_tab_gallery">Галерея</string>
@@ -488,4 +488,18 @@
     <string name="accounts_delete_cd">Удалить аккаунт</string>
     <string name="accounts_copy_email_cd">Копировать почту</string>
     <string name="accounts_copy_password_cd">Копировать пароль</string>
+
+    <!-- Extended Context Menu, Profile Badge & Current Connection IP Check -->
+    <string name="browser_context_download_image">Скачать изображение</string>
+    <string name="browser_context_open_image_new_tab">Открыть изображение в новой вкладке</string>
+    <string name="browser_context_open_new_container">Открыть в новом изолированном контейнере</string>
+    <string name="browser_profile_badge_cd">Открыть профили устройств</string>
+    <string name="profiles_back_cd">Вернуться в браузер</string>
+    <string name="profiles_connection_card_title">Текущее соединение</string>
+    <string name="profiles_check_ip_button">Проверить IP</string>
+    <string name="profiles_check_ip_loading">Проверяем IP…</string>
+    <string name="profiles_connection_empty_hint">Нажмите «Проверить IP», чтобы увидеть ваш реальный IP, страну, город и провайдера (ipwho.is).</string>
+    <string name="profiles_connection_isp_label">Провайдер</string>
+    <string name="profiles_connection_tz_match">Часовой пояс совпадает с профилем</string>
+    <string name="profiles_connection_tz_mismatch">Часовой пояс профиля (%1$s) отличается от IP (%2$s)</string>
 </resources>

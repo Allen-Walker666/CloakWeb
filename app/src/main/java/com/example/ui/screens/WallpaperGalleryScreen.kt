@@ -33,7 +33,6 @@ import androidx.compose.material.icons.rounded.Gradient
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -91,7 +90,6 @@ private enum class WallpaperSourceTab(
     val icon: ImageVector
 ) {
     BING("bing", R.string.wallpaper_tab_bing, Icons.Rounded.Public),
-    PICSUM("picsum", R.string.wallpaper_tab_picsum, Icons.Rounded.Shuffle),
     GALLERY("gallery", R.string.wallpaper_tab_gallery, Icons.Rounded.Image),
     GRADIENTS("gradients", R.string.wallpaper_tab_gradients, Icons.Rounded.Gradient)
 }
@@ -102,7 +100,6 @@ fun WallpaperGalleryScreen(
     onSelectGradientOrSolid: (StartPageWallpaper) -> Unit,
     onSelectBingWallpaper: (String) -> Unit,
     onToggleBingDailyAuto: (Boolean) -> Unit,
-    onSelectPicsumWallpaper: (String) -> Unit,
     onPickCustomWallpaper: () -> Unit,
     onClearCustomWallpaper: () -> Unit,
     onWallpaperDimChange: (Float) -> Unit,
@@ -120,7 +117,6 @@ fun WallpaperGalleryScreen(
     val initialTab = remember(settings.startPageWallpaper) {
         when (settings.startPageWallpaper) {
             StartPageWallpaper.BING_DAILY -> WallpaperSourceTab.BING
-            StartPageWallpaper.PICSUM_RANDOM -> WallpaperSourceTab.PICSUM
             StartPageWallpaper.CUSTOM -> WallpaperSourceTab.GALLERY
             else -> WallpaperSourceTab.GRADIENTS
         }
@@ -130,16 +126,6 @@ fun WallpaperGalleryScreen(
     var bingItems by remember { mutableStateOf<List<BingWallpaperItem>>(emptyList()) }
     var bingLoading by remember { mutableStateOf(false) }
     var bingError by remember { mutableStateOf<String?>(null) }
-
-    var picsumPreviewUrl by remember {
-        mutableStateOf(
-            if (settings.startPageWallpaper == StartPageWallpaper.PICSUM_RANDOM && settings.wallpaperImageUrl.isNotBlank()) {
-                settings.wallpaperImageUrl
-            } else {
-                WallpaperService.buildRandomPicsumUrl()
-            }
-        )
-    }
 
     fun loadBingArchive() {
         if (bingLoading) return
@@ -365,87 +351,6 @@ fun WallpaperGalleryScreen(
                                                 Spacer(modifier = Modifier.weight(1f))
                                             }
                                         }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                WallpaperSourceTab.PICSUM -> {
-                    item(key = "picsum_card") {
-                        Surface(
-                            shape = MaterialTheme.shapes.large,
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(260.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                                ) {
-                                    AsyncImage(
-                                        model = ImageRequest.Builder(context)
-                                            .data(picsumPreviewUrl)
-                                            .crossfade(true)
-                                            .build(),
-                                        contentDescription = stringResource(R.string.wallpaper_tab_picsum),
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .fillMaxWidth()
-                                            .background(
-                                                Brush.verticalGradient(
-                                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))
-                                                )
-                                            )
-                                            .padding(12.dp)
-                                    ) {
-                                        Text(
-                                            text = "Picsum HD • 1080×1920",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Color.White
-                                        )
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            picsumPreviewUrl = WallpaperService.buildRandomPicsumUrl()
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("wallpaper_picsum_refresh")
-                                    ) {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(stringResource(R.string.wallpaper_picsum_refresh))
-                                    }
-                                    Button(
-                                        onClick = { onSelectPicsumWallpaper(picsumPreviewUrl) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("wallpaper_picsum_apply")
-                                    ) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(stringResource(R.string.wallpaper_apply))
                                     }
                                 }
                             }

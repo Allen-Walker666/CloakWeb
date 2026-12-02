@@ -226,6 +226,13 @@
             requestId: msg.requestId || "",
             filledCount: filledCount
           });
+        } else if (msg.type === "get_cookies") {
+          port.postMessage({
+            type: "cookies_result",
+            requestId: msg.requestId || "",
+            host: (window.location && window.location.hostname) ? String(window.location.hostname) : "",
+            cookie: typeof document.cookie === "string" ? document.cookie : ""
+          });
         }
       } catch (innerErr) {
         try {
@@ -241,6 +248,13 @@
               type: msg.type === "autofill_form" ? "autofill_result" : "otp_result",
               requestId: msg.requestId || "",
               filledCount: 0
+            });
+          } else if (msg && msg.type === "get_cookies") {
+            port.postMessage({
+              type: "cookies_result",
+              requestId: msg.requestId || "",
+              host: "",
+              cookie: ""
             });
           }
         } catch (_) {}

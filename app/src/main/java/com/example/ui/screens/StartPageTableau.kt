@@ -41,7 +41,6 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FilterDrama
 import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Newspaper
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
@@ -99,10 +98,10 @@ import com.example.data.BookmarkItem
 import com.example.data.BrowserSettings
 import com.example.data.DeviceProfile
 import com.example.data.HistoryEntry
-import com.example.data.RssNewsItem
 import com.example.data.StartPageWallpaper
 import com.example.data.StartWidgetType
 import com.example.data.StartWidgetsService
+import com.example.data.WallpaperService
 import com.example.data.WeatherConditionKind
 import com.example.data.WeatherSnapshot
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -148,7 +147,6 @@ internal fun wallpaperGradientColors(
         Color(0xFF14171B)
     )
     StartPageWallpaper.BING_DAILY,
-    StartPageWallpaper.PICSUM_RANDOM,
     StartPageWallpaper.CUSTOM -> listOf(
         Color(0xFF0E131B),
         Color(0xFF161E2B)
@@ -195,7 +193,6 @@ internal fun StartPageTableau(
     val enabledWidgets = remember(widgetConfig) { widgetConfig.items.filter { it.enabled } }
     val clockEnabled = widgetConfig.isEnabled(StartWidgetType.CLOCK)
     val weatherEnabled = widgetConfig.isEnabled(StartWidgetType.WEATHER) && !isIncognito
-    val newsEnabled = widgetConfig.isEnabled(StartWidgetType.NEWS) && !isIncognito
 
     var query by remember { mutableStateOf(TextFieldValue("")) }
     var searchFocused by remember { mutableStateOf(false) }
@@ -238,28 +235,6 @@ internal fun StartPageTableau(
             }
         } finally {
             weatherLoading = false
-        }
-    }
-
-    // News RSS widget state
-    var newsRefreshNonce by remember { mutableIntStateOf(0) }
-    var newsItems by remember { mutableStateOf<List<RssNewsItem>>(emptyList()) }
-    var newsLoading by remember { mutableStateOf(false) }
-    var newsError by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(newsEnabled, widgetConfig.newsRssUrl, newsRefreshNonce) {
-        if (!newsEnabled) return@LaunchedEffect
-        newsLoading = true
-        newsError = null
-        try {
-            val res = StartWidgetsService.fetchRssNews(widgetConfig.newsRssUrl, maxItems = 7)
-            res.onSuccess {
-                newsItems = it
-            }.onFailure { err ->
-                newsError = err.message ?: "Лента недоступна"
-            }
-        } finally {
-            newsLoading = false
         }
     }
 
@@ -595,25 +570,6 @@ internal fun StartPageTableau(
                                 onLongPressBookmark = { manageTileBookmark = it },
                                 onAddBookmarkClick = onAddBookmarkClick
                             )
-                        }
-                    }
-
-                    StartWidgetType.NEWS -> {
-                        if (!isIncognito) {
-                            item(key = "widget_news") {
-                                NewsRssWidgetCard(
-                                    items = newsItems,
-                                    loading = newsLoading,
-                                    error = newsError,
-                                    rssUrl = widgetConfig.newsRssUrl,
-                                    glassSurfaceColor = glassSurfaceColor,
-                                    glassBorderColor = glassBorderColor,
-                                    primaryColor = primaryTextColor,
-                                    secondaryColor = secondaryTextColor,
-                                    onOpenArticle = onOpenNewTabWithUrl,
-                                    onRefresh = { newsRefreshNonce += 1 }
-                                )
-                            }
                         }
                     }
                 }
@@ -969,161 +925,6 @@ private fun BookmarksTableauSection(
 }
 
 @Composable
-private fun NewsRssWidgetCard(
-    items: List<RssNewsItem>,
-    loading: Boolean,
-    error: String?,
-    rssUrl: String,
-    glassSurfaceColor: Color,
-    glassBorderColor: Color,
-    primaryColor: Color,
-    secondaryColor: Color,
-    onOpenArticle: (String) -> Unit,
-    onRefresh: () -> Unit
-) {
-    val hostLabel = remember(rssUrl) {
-        runCatching { Uri.parse(rssUrl).host?.removePrefix("www.") }.getOrNull() ?: "RSS"
-    }
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = glassSurfaceColor,
-        border = BorderStroke(1.dp, glassBorderColor),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("widget_news_card")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Newspaper,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.widget_news_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = primaryColor
-                    )
-                    Text(
-                        text = "• $hostLabel",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = secondaryColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(
-                    onClick = onRefresh,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .testTag("widget_news_refresh")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = stringResource(R.string.browser_reload_cd),
-                        tint = secondaryColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            when {
-                loading && items.isEmpty() -> {
-                    Row(
-                        modifier = Modifier.padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = stringResource(R.string.widget_news_loading),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = secondaryColor
-                        )
-                    }
-                }
-
-                items.isNotEmpty() -> {
-                    items.forEachIndexed { idx, article ->
-                        if (idx > 0) {
-                            HorizontalDivider(color = glassBorderColor.copy(alpha = 0.65f))
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onOpenArticle(article.link) }
-                                .padding(vertical = 6.dp)
-                                .testTag("news_item_$idx"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = article.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = primaryColor,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val meta = listOf(article.source, article.pubDate)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(" • ")
-                                if (meta.isNotBlank()) {
-                                    Text(
-                                        text = meta,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = secondaryColor,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                contentDescription = null,
-                                tint = secondaryColor.copy(alpha = 0.8f),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-
-                else -> {
-                    Text(
-                        text = error ?: stringResource(R.string.widget_news_error),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = secondaryColor,
-                        modifier = Modifier.padding(vertical = 6.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 internal fun StartPageBackdrop(
     wallpaper: StartPageWallpaper,
     customWallpaperPath: String,
@@ -1138,9 +939,32 @@ internal fun StartPageBackdrop(
     val hasValidCustomFile = remember(customWallpaperPath) {
         customWallpaperPath.isNotBlank() && File(customWallpaperPath).exists()
     }
-    val hasRemoteWallpaper = (effectiveWallpaper == StartPageWallpaper.BING_DAILY ||
-        effectiveWallpaper == StartPageWallpaper.PICSUM_RANDOM) &&
-        wallpaperImageUrl.isNotBlank()
+
+    // Prefer locally cached Bing file in cacheDir for instant offline start page rendering
+    var cachedBingFile by remember(effectiveWallpaper, wallpaperImageUrl) {
+        mutableStateOf(
+            if (effectiveWallpaper == StartPageWallpaper.BING_DAILY) {
+                WallpaperService.getCachedBingWallpaperFile(context, wallpaperImageUrl)
+            } else {
+                null
+            }
+        )
+    }
+
+    LaunchedEffect(effectiveWallpaper, wallpaperImageUrl) {
+        if (effectiveWallpaper == StartPageWallpaper.BING_DAILY && wallpaperImageUrl.isNotBlank()) {
+            if (!WallpaperService.hasCachedBingFileForUrl(context, wallpaperImageUrl)) {
+                WallpaperService.downloadAndCacheBingWallpaper(context, wallpaperImageUrl)
+                    .onSuccess { file -> cachedBingFile = file }
+            } else if (cachedBingFile == null) {
+                cachedBingFile = WallpaperService.getCachedBingWallpaperFile(context, wallpaperImageUrl)
+            }
+        }
+    }
+
+    val hasBingWallpaper = effectiveWallpaper == StartPageWallpaper.BING_DAILY &&
+        (cachedBingFile != null || wallpaperImageUrl.isNotBlank())
+
     val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurFraction > 0.04f) {
         Modifier.blur((blurFraction * 18f).dp)
     } else {
@@ -1168,11 +992,13 @@ internal fun StartPageBackdrop(
                 )
             }
 
-            hasRemoteWallpaper -> {
+            hasBingWallpaper -> {
+                val bingModelData: Any = cachedBingFile?.takeIf { it.exists() && it.length() > 1024L }
+                    ?: wallpaperImageUrl
                 AsyncImage(
                     model = ImageRequest.Builder(context)
-                        .data(wallpaperImageUrl)
-                        .crossfade(true)
+                        .data(bingModelData)
+                        .crossfade(cachedBingFile == null)
                         .build(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,

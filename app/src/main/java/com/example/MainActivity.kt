@@ -20,37 +20,19 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -66,8 +48,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color as ComposeColor
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -337,14 +317,6 @@ class MainActivity : FragmentActivity() {
     }
 }
 
-private data class NavItemSpec(
-    val route: String,
-    val labelRes: Int,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector,
-    val testTag: String
-)
-
 private fun NavHostController.navigateTopLevel(route: String) {
     runCatching {
         val current = currentDestination?.route
@@ -541,20 +513,8 @@ private fun CloakWebApp(
     val blockedUrlText = stringResource(R.string.browser_blocked_scheme)
     val wallpaperErrorText = stringResource(R.string.settings_wallpaper_error)
     var isFullscreenVideo by remember { mutableStateOf(false) }
-    var isBrowserAddressFocused by remember { mutableStateOf(false) }
-
-    LaunchedEffect(currentRoute) {
-        if (currentRoute != ROUTE_BROWSER) {
-            isBrowserAddressFocused = false
-        }
-    }
 
     val isBrowserRoute = currentRoute == ROUTE_BROWSER
-    val hideBottomNav = currentRoute == ROUTE_WALLPAPER_GALLERY ||
-        (isBrowserRoute && (
-            isBrowserAddressFocused ||
-                (!state.activeTab.isStartPage && state.settings.hideBottomNavOnWebPages)
-            ))
 
     val launchCustomWallpaperPicker: () -> Unit = {
         val activity = context as? MainActivity
@@ -599,306 +559,183 @@ private fun CloakWebApp(
         viewModel.clearSnackbar()
     }
 
-    val navItems = remember {
-        listOf(
-            NavItemSpec(
-                route = ROUTE_BROWSER,
-                labelRes = R.string.nav_browser,
-                selectedIcon = Icons.Rounded.Language,
-                unselectedIcon = Icons.Outlined.Language,
-                testTag = "nav_item_browser"
-            ),
-            NavItemSpec(
-                route = ROUTE_PROFILES,
-                labelRes = R.string.nav_profiles,
-                selectedIcon = Icons.Rounded.Shield,
-                unselectedIcon = Icons.Outlined.Shield,
-                testTag = "nav_item_profiles"
-            ),
-            NavItemSpec(
-                route = ROUTE_SETTINGS,
-                labelRes = R.string.nav_settings,
-                selectedIcon = Icons.Rounded.Settings,
-                unselectedIcon = Icons.Outlined.Settings,
-                testTag = "nav_item_settings"
-            )
-        )
-    }
-
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useNavigationRail = maxWidth >= 600.dp
-
-        val isDark = isCloakDarkTheme(state.settings.themeMode)
-        val navBarContainerColor = if (isBrowserRoute) {
-            if (isDark || state.activeTab.isStartPage) {
-                ComposeColor.Black.copy(alpha = 0.65f)
-            } else {
-                MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = if (isFullscreenVideo || isBrowserRoute) WindowInsets(0) else WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+    ) { innerPadding ->
+        NavHost(
+            navController = navController,
+            startDestination = ROUTE_BROWSER,
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (isBrowserRoute) Modifier else Modifier.padding(innerPadding))
+        ) {
+            composable(ROUTE_BROWSER) {
+                BrowserScreen(
+                    state = state,
+                    onNavigateInput = viewModel::navigateActiveTab,
+                    onOpenNewTabWithUrl = { url ->
+                        viewModel.createNewTab(
+                            initialUrl = url,
+                            isIncognito = state.activeTab.isIncognito
+                        )
+                    },
+                    onNewTab = { viewModel.createNewTab(isIncognito = false) },
+                    onNewIncognitoTab = { viewModel.createNewTab(isIncognito = true) },
+                    onSwitchAdjacentTab = viewModel::switchAdjacentTab,
+                    onOpenStartPage = viewModel::openStartPageInActiveTab,
+                    onReload = viewModel::requestReloadActiveTab,
+                    onDesktopModeToggle = viewModel::setDesktopMode,
+                    onToggleBookmark = viewModel::toggleBookmarkForActiveTab,
+                    onAddBookmark = viewModel::addBookmark,
+                    onUpdateBookmark = viewModel::updateBookmark,
+                    onRemoveBookmark = viewModel::removeBookmark,
+                    onOpenTabsSheet = { viewModel.setShowTabsSheet(true) },
+                    onOpenHistorySheet = { viewModel.setShowHistorySheet(true) },
+                    onOpenProfileSheet = { viewModel.setShowProfileSheet(true) },
+                    onOpenProfilesTab = { navController.navigateTopLevel(ROUTE_PROFILES) },
+                    onOpenSettings = { navController.navigateTopLevel(ROUTE_SETTINGS) },
+                    onLockApp = viewModel::lockAppIfEnabled,
+                    onFullscreenChanged = { isFullscreenVideo = it },
+                    onTabNavigationUpdate = viewModel::onTabNavigationUpdate,
+                    onRecordHistory = viewModel::recordHistoryVisit,
+                    onDocumentStartSupported = viewModel::setDocumentStartSupported,
+                    onBlockedUrl = { viewModel.showMessage(blockedUrlText) },
+                    onShowMessage = viewModel::showMessage,
+                    onCreateTempAccount = {
+                        viewModel.createTempAccount(
+                            currentUrl = state.activeTab.url,
+                            openPanel = true
+                        )
+                    },
+                    onShowTempAccountPanel = viewModel::setShowTempAccountPanel,
+                    onRefreshTempInbox = viewModel::refreshActiveTempInbox,
+                    onBindTempAccountDomain = viewModel::bindActiveTempAccountDomain,
+                    onOpenUrlInNewContainer = viewModel::openUrlInNewIsolatedContainer,
+                    onExternalActivityLaunch = onExternalActivityLaunch
+                )
             }
-        } else {
-            MaterialTheme.colorScheme.surface
-        }
 
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = if (isFullscreenVideo || isBrowserRoute) WindowInsets(0) else WindowInsets.safeDrawing,
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-            bottomBar = {
-                if (!useNavigationRail && !isFullscreenVideo && !hideBottomNav) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        if (isBrowserRoute) {
-                            HorizontalDivider(
-                                thickness = 1.dp,
-                                color = ComposeColor.White.copy(alpha = 0.12f)
-                            )
-                        }
-                        NavigationBar(
-                            containerColor = navBarContainerColor,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ) {
-                            navItems.forEach { item ->
-                                val selected = currentRoute == item.route
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { navController.navigateTopLevel(item.route) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                            contentDescription = stringResource(item.labelRes)
-                                        )
-                                    },
-                                    label = { Text(stringResource(item.labelRes)) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    ),
-                                    modifier = Modifier.testTag(item.testTag)
-                                )
-                            }
-                        }
-                    }
-                }
+            composable(ROUTE_PROFILES) {
+                ProfilesScreen(
+                    state = state,
+                    onSelectCountry = viewModel::selectCountryFilter,
+                    onSelectDeviceCategory = viewModel::selectDeviceCategoryFilter,
+                    onSelectBrowser = viewModel::selectBrowserFilter,
+                    onGenerateProfile = { viewModel.generateAndActivateProfile() },
+                    onAutoDetectIp = viewModel::detectAndSyncActiveProfileWithIp,
+                    onActivateProfile = viewModel::activateProfile,
+                    onRegenerateProfile = viewModel::regenerateProfile,
+                    onUpdateProxy = viewModel::updateProfileProxy,
+                    onDeleteProfile = viewModel::deleteProfile,
+                    onOpenBrowser = { navController.navigateTopLevel(ROUTE_BROWSER) },
+                    onInspectActiveProfile = { viewModel.setShowProfileSheet(true) },
+                    onCreateTempAccount = {
+                        viewModel.createTempAccount(
+                            currentUrl = state.activeTab.url,
+                            openPanel = true
+                        )
+                        navController.navigateTopLevel(ROUTE_BROWSER)
+                    },
+                    onActivateTempAccount = { accountId ->
+                        viewModel.activateTempAccount(
+                            accountId = accountId,
+                            openPanel = false,
+                            navigateToSite = true
+                        )
+                        navController.navigateTopLevel(ROUTE_BROWSER)
+                    },
+                    onOpenTempAccountInbox = { accountId ->
+                        viewModel.activateTempAccount(
+                            accountId = accountId,
+                            openPanel = true,
+                            navigateToSite = false
+                        )
+                        navController.navigateTopLevel(ROUTE_BROWSER)
+                    },
+                    onDeleteTempAccount = viewModel::deleteTempAccount,
+                    onShowMessage = viewModel::showMessage,
+                    onCheckConnectionIp = viewModel::checkCurrentConnectionIp,
+                    onBack = { navController.navigateTopLevel(ROUTE_BROWSER) }
+                )
             }
-        ) { innerPadding ->
-            val externalBottomBarPadding = if (isBrowserRoute && !useNavigationRail && !isFullscreenVideo && !hideBottomNav) {
-                innerPadding.calculateBottomPadding()
-            } else {
-                0.dp
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (isBrowserRoute) Modifier else Modifier.padding(innerPadding))
-            ) {
-                if (useNavigationRail && !isFullscreenVideo) {
-                    NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
-                    ) {
-                        navItems.forEach { item ->
-                            val selected = currentRoute == item.route
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { navController.navigateTopLevel(item.route) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                        contentDescription = stringResource(item.labelRes)
-                                    )
-                                },
-                                label = { Text(stringResource(item.labelRes)) },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                ),
-                                modifier = Modifier.testTag(item.testTag)
-                            )
+
+            composable(ROUTE_SETTINGS) {
+                SettingsScreen(
+                    settings = state.settings,
+                    activeProfile = state.activeProfile,
+                    historyCount = state.history.size,
+                    documentStartSupported = state.documentStartSupported,
+                    onThemeModeChange = viewModel::setThemeMode,
+                    onAccentColorChange = viewModel::setAccentColor,
+                    onUiScaleChange = viewModel::setUiScale,
+                    onOpenWallpaperGallery = {
+                        navController.navigate(ROUTE_WALLPAPER_GALLERY) {
+                            launchSingleTop = true
                         }
-                    }
-                }
+                    },
+                    onToggleStartWidget = viewModel::toggleStartWidget,
+                    onMoveStartWidget = viewModel::moveStartWidget,
+                    onWeatherCityChange = viewModel::setWeatherCity,
+                    onAddressBarBottomChange = viewModel::setAddressBarAtBottom,
+                    onToggleToolbarButton = viewModel::toggleToolbarButton,
+                    onForceDarkWebChange = viewModel::setForceDarkWebPages,
+                    onHideInRecentsChange = viewModel::setHideInRecents,
+                    onAutoDetectCountryOnLaunchChange = viewModel::setAutoDetectCountryOnLaunch,
+                    onEnableAppLockWithPin = viewModel::enableAppLockWithPin,
+                    onUpdateAppLockPin = viewModel::updateAppLockPin,
+                    onDisableAppLock = viewModel::disableAppLock,
+                    onBiometricLockChange = viewModel::setAppLockBiometricEnabled,
+                    onAiEnabledChange = viewModel::setAiEnabled,
+                    onAiProviderChange = viewModel::setAiProvider,
+                    onGeminiApiKeyChange = viewModel::setGeminiApiKey,
+                    onAiModelChange = viewModel::setAiModel,
+                    onAiBaseUrlChange = viewModel::setAiBaseUrl,
+                    onOpenAiBaseUrlChange = viewModel::setOpenAiBaseUrl,
+                    onOpenAiApiKeyChange = viewModel::setOpenAiApiKey,
+                    onOpenAiModelChange = viewModel::setOpenAiModel,
+                    onBuildBackupJson = viewModel::buildBackupJson,
+                    onImportBackupJson = viewModel::importBackupJson,
+                    onSearchEngineChange = viewModel::setSearchEngine,
+                    onDesktopModeChange = viewModel::setDesktopMode,
+                    onOpenLinksInAppsChange = viewModel::setOpenLinksInApps,
+                    onAdBlockChange = viewModel::setAdBlockEnabled,
+                    onJavaScriptChange = viewModel::setJavaScriptEnabled,
+                    onTextZoomChange = viewModel::setTextZoomPercent,
+                    onAutoWipeChange = viewModel::setAutoWipeOnProfileSwitch,
+                    onBlockThirdPartyCookiesChange = viewModel::setBlockThirdPartyCookies,
+                    onDefaultWebRtcChange = viewModel::setDefaultWebRtcProtection,
+                    onToggleLayer = viewModel::toggleLayer,
+                    onCanvasNoiseChange = viewModel::updateCanvasNoise,
+                    onRectsNoiseChange = viewModel::updateRectsNoise,
+                    onRerollNoise = viewModel::rerollActiveNoise,
+                    onOpenHistory = { viewModel.setShowHistorySheet(true) },
+                    onWipeNow = viewModel::requestSessionWipe,
+                    onRunSelfTest = {
+                        viewModel.openSelfTestInActiveTab()
+                        navController.navigateTopLevel(ROUTE_BROWSER)
+                    },
+                    onShowMessage = viewModel::showMessage,
+                    onExternalActivityLaunch = onExternalActivityLaunch,
+                    onBack = { navController.navigateTopLevel(ROUTE_BROWSER) }
+                )
+            }
 
-                NavHost(
-                    navController = navController,
-                    startDestination = ROUTE_BROWSER,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxSize()
-                ) {
-                    composable(ROUTE_BROWSER) {
-                        BrowserScreen(
-                            state = state,
-                            onNavigateInput = viewModel::navigateActiveTab,
-                            onOpenNewTabWithUrl = { url ->
-                                viewModel.createNewTab(
-                                    initialUrl = url,
-                                    isIncognito = state.activeTab.isIncognito
-                                )
-                            },
-                            onNewTab = { viewModel.createNewTab(isIncognito = false) },
-                            onNewIncognitoTab = { viewModel.createNewTab(isIncognito = true) },
-                            onSwitchAdjacentTab = viewModel::switchAdjacentTab,
-                            onOpenStartPage = viewModel::openStartPageInActiveTab,
-                            onReload = viewModel::requestReloadActiveTab,
-                            onDesktopModeToggle = viewModel::setDesktopMode,
-                            onToggleBookmark = viewModel::toggleBookmarkForActiveTab,
-                            onAddBookmark = viewModel::addBookmark,
-                            onUpdateBookmark = viewModel::updateBookmark,
-                            onRemoveBookmark = viewModel::removeBookmark,
-                            onOpenTabsSheet = { viewModel.setShowTabsSheet(true) },
-                            onOpenHistorySheet = { viewModel.setShowHistorySheet(true) },
-                            onOpenProfileSheet = { viewModel.setShowProfileSheet(true) },
-                            onOpenProfilesTab = { navController.navigateTopLevel(ROUTE_PROFILES) },
-                            onOpenSettings = { navController.navigateTopLevel(ROUTE_SETTINGS) },
-                            onLockApp = viewModel::lockAppIfEnabled,
-                            onFullscreenChanged = { isFullscreenVideo = it },
-                            onTabNavigationUpdate = viewModel::onTabNavigationUpdate,
-                            onRecordHistory = viewModel::recordHistoryVisit,
-                            onDocumentStartSupported = viewModel::setDocumentStartSupported,
-                            onBlockedUrl = { viewModel.showMessage(blockedUrlText) },
-                            onShowMessage = viewModel::showMessage,
-                            onCreateTempAccount = {
-                                viewModel.createTempAccount(
-                                    currentUrl = state.activeTab.url,
-                                    openPanel = true
-                                )
-                            },
-                            onShowTempAccountPanel = viewModel::setShowTempAccountPanel,
-                            onRefreshTempInbox = viewModel::refreshActiveTempInbox,
-                            onBindTempAccountDomain = viewModel::bindActiveTempAccountDomain,
-                            onExternalActivityLaunch = onExternalActivityLaunch,
-                            externalBottomBarPadding = externalBottomBarPadding,
-                            onAddressBarFocusChanged = { isBrowserAddressFocused = it }
-                        )
-                    }
-
-                    composable(ROUTE_PROFILES) {
-                        ProfilesScreen(
-                            state = state,
-                            onSelectCountry = viewModel::selectCountryFilter,
-                            onSelectDeviceCategory = viewModel::selectDeviceCategoryFilter,
-                            onSelectBrowser = viewModel::selectBrowserFilter,
-                            onGenerateProfile = { viewModel.generateAndActivateProfile() },
-                            onAutoDetectIp = viewModel::detectAndSyncActiveProfileWithIp,
-                            onActivateProfile = viewModel::activateProfile,
-                            onRegenerateProfile = viewModel::regenerateProfile,
-                            onUpdateProxy = viewModel::updateProfileProxy,
-                            onDeleteProfile = viewModel::deleteProfile,
-                            onOpenBrowser = { navController.navigateTopLevel(ROUTE_BROWSER) },
-                            onInspectActiveProfile = { viewModel.setShowProfileSheet(true) },
-                            onCreateTempAccount = {
-                                viewModel.createTempAccount(
-                                    currentUrl = state.activeTab.url,
-                                    openPanel = true
-                                )
-                                navController.navigateTopLevel(ROUTE_BROWSER)
-                            },
-                            onActivateTempAccount = { accountId ->
-                                viewModel.activateTempAccount(
-                                    accountId = accountId,
-                                    openPanel = false,
-                                    navigateToSite = true
-                                )
-                                navController.navigateTopLevel(ROUTE_BROWSER)
-                            },
-                            onOpenTempAccountInbox = { accountId ->
-                                viewModel.activateTempAccount(
-                                    accountId = accountId,
-                                    openPanel = true,
-                                    navigateToSite = false
-                                )
-                                navController.navigateTopLevel(ROUTE_BROWSER)
-                            },
-                            onDeleteTempAccount = viewModel::deleteTempAccount,
-                            onShowMessage = viewModel::showMessage
-                        )
-                    }
-
-                    composable(ROUTE_SETTINGS) {
-                        SettingsScreen(
-                            settings = state.settings,
-                            activeProfile = state.activeProfile,
-                            historyCount = state.history.size,
-                            documentStartSupported = state.documentStartSupported,
-                            onThemeModeChange = viewModel::setThemeMode,
-                            onAccentColorChange = viewModel::setAccentColor,
-                            onUiScaleChange = viewModel::setUiScale,
-                            onOpenWallpaperGallery = {
-                                navController.navigate(ROUTE_WALLPAPER_GALLERY) {
-                                    launchSingleTop = true
-                                }
-                            },
-                            onToggleStartWidget = viewModel::toggleStartWidget,
-                            onMoveStartWidget = viewModel::moveStartWidget,
-                            onWeatherCityChange = viewModel::setWeatherCity,
-                            onNewsRssUrlChange = viewModel::setNewsRssUrl,
-                            onAddressBarBottomChange = viewModel::setAddressBarAtBottom,
-                            onHideBottomNavOnWebChange = viewModel::setHideBottomNavOnWebPages,
-                            onToggleToolbarButton = viewModel::toggleToolbarButton,
-                            onForceDarkWebChange = viewModel::setForceDarkWebPages,
-                            onHideInRecentsChange = viewModel::setHideInRecents,
-                            onAutoDetectCountryOnLaunchChange = viewModel::setAutoDetectCountryOnLaunch,
-                            onEnableAppLockWithPin = viewModel::enableAppLockWithPin,
-                            onUpdateAppLockPin = viewModel::updateAppLockPin,
-                            onDisableAppLock = viewModel::disableAppLock,
-                            onBiometricLockChange = viewModel::setAppLockBiometricEnabled,
-                            onAiEnabledChange = viewModel::setAiEnabled,
-                            onAiProviderChange = viewModel::setAiProvider,
-                            onGeminiApiKeyChange = viewModel::setGeminiApiKey,
-                            onAiModelChange = viewModel::setAiModel,
-                            onAiBaseUrlChange = viewModel::setAiBaseUrl,
-                            onOpenAiBaseUrlChange = viewModel::setOpenAiBaseUrl,
-                            onOpenAiApiKeyChange = viewModel::setOpenAiApiKey,
-                            onOpenAiModelChange = viewModel::setOpenAiModel,
-                            onBuildBackupJson = viewModel::buildBackupJson,
-                            onImportBackupJson = viewModel::importBackupJson,
-                            onSearchEngineChange = viewModel::setSearchEngine,
-                            onDesktopModeChange = viewModel::setDesktopMode,
-                            onOpenLinksInAppsChange = viewModel::setOpenLinksInApps,
-                            onAdBlockChange = viewModel::setAdBlockEnabled,
-                            onJavaScriptChange = viewModel::setJavaScriptEnabled,
-                            onTextZoomChange = viewModel::setTextZoomPercent,
-                            onAutoWipeChange = viewModel::setAutoWipeOnProfileSwitch,
-                            onBlockThirdPartyCookiesChange = viewModel::setBlockThirdPartyCookies,
-                            onDefaultWebRtcChange = viewModel::setDefaultWebRtcProtection,
-                            onToggleLayer = viewModel::toggleLayer,
-                            onCanvasNoiseChange = viewModel::updateCanvasNoise,
-                            onRectsNoiseChange = viewModel::updateRectsNoise,
-                            onRerollNoise = viewModel::rerollActiveNoise,
-                            onOpenHistory = { viewModel.setShowHistorySheet(true) },
-                            onWipeNow = viewModel::requestSessionWipe,
-                            onRunSelfTest = {
-                                viewModel.openSelfTestInActiveTab()
-                                navController.navigateTopLevel(ROUTE_BROWSER)
-                            },
-                            onShowMessage = viewModel::showMessage,
-                            onExternalActivityLaunch = onExternalActivityLaunch
-                        )
-                    }
-
-                    composable(ROUTE_WALLPAPER_GALLERY) {
-                        WallpaperGalleryScreen(
-                            settings = state.settings,
-                            onSelectGradientOrSolid = viewModel::setStartPageWallpaper,
-                            onSelectBingWallpaper = viewModel::selectBingWallpaper,
-                            onToggleBingDailyAuto = viewModel::setBingAutoUpdateDaily,
-                            onSelectPicsumWallpaper = viewModel::selectPicsumWallpaper,
-                            onPickCustomWallpaper = launchCustomWallpaperPicker,
-                            onClearCustomWallpaper = viewModel::clearCustomWallpaper,
-                            onWallpaperDimChange = viewModel::setWallpaperDimAlpha,
-                            onCardGlassAlphaChange = viewModel::setCardGlassAlpha,
-                            onCardGlassBlurChange = viewModel::setCardGlassBlur,
-                            onBack = { navController.popBackStack() }
-                        )
-                    }
-                }
+            composable(ROUTE_WALLPAPER_GALLERY) {
+                WallpaperGalleryScreen(
+                    settings = state.settings,
+                    onSelectGradientOrSolid = viewModel::setStartPageWallpaper,
+                    onSelectBingWallpaper = viewModel::selectBingWallpaper,
+                    onToggleBingDailyAuto = viewModel::setBingAutoUpdateDaily,
+                    onPickCustomWallpaper = launchCustomWallpaperPicker,
+                    onClearCustomWallpaper = viewModel::clearCustomWallpaper,
+                    onWallpaperDimChange = viewModel::setWallpaperDimAlpha,
+                    onCardGlassAlphaChange = viewModel::setCardGlassAlpha,
+                    onCardGlassBlurChange = viewModel::setCardGlassBlur,
+                    onBack = { navController.popBackStack() }
+                )
             }
         }
     }
@@ -907,8 +744,13 @@ private fun CloakWebApp(
     if (state.showProfileSheet && activeProfile != null) {
         ProfilePassportSheet(
             profile = activeProfile,
+            liveConnectionGeo = state.liveConnectionGeo,
+            isCheckingConnectionIp = state.isCheckingConnectionIp,
+            connectionIpError = state.connectionIpError,
+            onCheckConnectionIp = viewModel::checkCurrentConnectionIp,
             onDismiss = { viewModel.setShowProfileSheet(false) },
             onRegenerate = { viewModel.regenerateProfile(activeProfile.id) },
+            onOpenProfiles = { navController.navigateTopLevel(ROUTE_PROFILES) },
             onOpenSettings = { navController.navigateTopLevel(ROUTE_SETTINGS) }
         )
     }

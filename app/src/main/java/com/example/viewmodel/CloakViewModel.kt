@@ -20,6 +20,7 @@ import com.example.data.DeviceProfile
 import com.example.data.GeckoEngineManager
 import com.example.data.GeminiApiClient
 import com.example.data.HistoryEntry
+import com.example.data.IpGeoResult
 import com.example.data.IpGeoService
 import com.example.data.MailTmUnauthorizedException
 import com.example.data.MaskingLayers
@@ -29,7 +30,6 @@ import com.example.data.ProxyHelper
 import com.example.data.SearchEngine
 import com.example.data.StartPageWallpaper
 import com.example.data.StartWidgetType
-import com.example.data.StartWidgetsService
 import com.example.data.TempAccountRecord
 import com.example.data.TempIdentityGenerator
 import com.example.data.TempMailManager
@@ -70,6 +70,9 @@ data class CloakUiState(
     val documentStartSupported: Boolean = true,
     val proxyOverrideSupported: Boolean = ProxyHelper.isSupported(),
     val isDetectingIp: Boolean = false,
+    val liveConnectionGeo: IpGeoResult? = null,
+    val isCheckingConnectionIp: Boolean = false,
+    val connectionIpError: String? = null,
     val isAppLocked: Boolean = false,
     val sessionWipeNonce: Long = 0L,
     val incognitoCleanupNonce: Long = 0L,
@@ -220,6 +223,7 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
             val today = WallpaperService.todayDayKey()
             WallpaperService.fetchBingWallpapers().onSuccess { items ->
                 val latest = items.firstOrNull() ?: return@onSuccess
+                WallpaperService.downloadAndCacheBingWallpaper(getApplication(), latest.fullUrl)
                 val current = _uiState.value.settings
                 if (current.startPageWallpaper == StartPageWallpaper.BING_DAILY) {
                     updateSettings {
@@ -589,6 +593,59 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                 settings = syncedSettings,
                 profileSyncNonce = state.profileSyncNonce + 1L,
                 snackbarMessage = "Создан контейнер: ${newProfile.locale.flag} ${newProfile.label} (${newProfile.browserFamily.displayName})"
+            )
+        }
+        persistProfiles()
+        viewModelScope.launch { profileStore.saveSettings(syncedSettings) }
+    }
+
+    /**
+     * Opens [url] in a brand-new tab backed by a newly created isolated GeckoView container profile
+     * (fresh contextId + fresh device fingerprint).
+     */
+    fun openUrlInNewIsolatedContainer(url: String) {
+        val cleanUrl = normalizeDirectUrl(url) ?: return
+        val snapshot = _uiState.value
+        val currentSettings = snapshot.settings
+        val generated = AndroidProfileGenerator.generate(
+            countryCode = snapshot.selectedCountryCode,
+            deviceCategoryFilter = snapshot.selectedDeviceCategoryFilter,
+            browserFilter = snapshot.selectedBrowserFilter
+        )
+        val newProfile = generated.copy(
+            layers = generated.layers.copy(webRtcProtection = currentSettings.defaultWebRtcProtection)
+        )
+        val syncedSettings = currentSettings.copy(desktopMode = newProfile.isDesktop)
+        GeckoEngineManager.syncRuntimeSettings(syncedSettings, newProfile)
+        GeckoEngineManager.updatePrivacyConfigForNextLaunch(
+            getApplication(),
+            newProfile,
+            syncedSettings.defaultWebRtcProtection
+        )
+        ProxyHelper.applyProfileProxy(newProfile.proxyAddress)
+        val newTab = BrowserTab(
+            url = cleanUrl,
+            title = cleanUrl,
+            isStartPage = false,
+            isSelfTest = false,
+            isIncognito = false,
+            reloadNonce = 1L
+        )
+        _uiState.update { state ->
+            val updatedProfiles = listOf(newProfile) + state.profiles.take(39)
+            state.copy(
+                profiles = updatedProfiles,
+                activeProfileId = newProfile.id,
+                activeTempAccountId = null,
+                showTempAccountPanel = false,
+                tempInboxMessages = emptyList(),
+                tempInboxError = null,
+                settings = syncedSettings,
+                tabs = state.tabs + newTab,
+                activeTabId = newTab.id,
+                showTabsSheet = false,
+                profileSyncNonce = state.profileSyncNonce + 1L,
+                snackbarMessage = "Открыто в новом контейнере: ${newProfile.locale.flag} ${newProfile.label}"
             )
         }
         persistProfiles()
@@ -998,6 +1055,8 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                         settings = syncedSettings,
                         selectedCountryCode = synced.locale.countryCode,
                         isDetectingIp = false,
+                        liveConnectionGeo = geo,
+                        connectionIpError = null,
                         profileSyncNonce = state.profileSyncNonce + 1L,
                         snackbarMessage = "Профиль синхронизирован: ${synced.locale.flag} ${synced.locale.countryName} (${geo.ip}) • ${synced.locale.timezone}"
                     )
@@ -1012,6 +1071,40 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * Checks the current outbound IP, country, city, and ISP via https://ipwho.is/
+     * without mutating the active profile so the user can audit VPN and timezone alignment.
+     */
+    fun checkCurrentConnectionIp() {
+        if (_uiState.value.isCheckingConnectionIp) return
+        _uiState.update {
+            it.copy(
+                isCheckingConnectionIp = true,
+                connectionIpError = null
+            )
+        }
+        viewModelScope.launch {
+            IpGeoService.fetchCurrentGeo()
+                .onSuccess { geo ->
+                    _uiState.update {
+                        it.copy(
+                            liveConnectionGeo = geo,
+                            isCheckingConnectionIp = false,
+                            connectionIpError = null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isCheckingConnectionIp = false,
+                            connectionIpError = err.message ?: "Не удалось проверить IP"
+                        )
+                    }
+                }
         }
     }
 
@@ -1267,23 +1360,14 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                 bingLastUpdatedDay = WallpaperService.todayDayKey()
             )
         }
-        _uiState.update { it.copy(snackbarMessage = "Установлены обои Bing Фото дня") }
+        viewModelScope.launch {
+            WallpaperService.downloadAndCacheBingWallpaper(getApplication(), cleanUrl)
+        }
+        _uiState.update { it.copy(snackbarMessage = "Установлены обои Bing Фото дня (сохранено в кеш)") }
     }
 
     fun setBingAutoUpdateDaily(enabled: Boolean) {
         updateSettings { it.copy(bingAutoUpdateDaily = enabled) }
-    }
-
-    fun selectPicsumWallpaper(imageUrl: String) {
-        val cleanUrl = imageUrl.trim()
-        if (cleanUrl.isBlank()) return
-        updateSettings {
-            it.copy(
-                startPageWallpaper = StartPageWallpaper.PICSUM_RANDOM,
-                wallpaperImageUrl = cleanUrl
-            )
-        }
-        _uiState.update { it.copy(snackbarMessage = "Установлены случайные HD-обои") }
     }
 
     fun setCustomWallpaperFromFile(filePath: String) {
@@ -1356,18 +1440,6 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings {
             it.copy(startWidgets = it.startWidgets.normalized().copy(weatherCity = city.trim()))
         }
-    }
-
-    fun setNewsRssUrl(rawUrl: String): Boolean {
-        val normalized = StartWidgetsService.normalizeRssUrl(rawUrl) ?: return false
-        updateSettings {
-            it.copy(startWidgets = it.startWidgets.normalized().copy(newsRssUrl = normalized))
-        }
-        return true
-    }
-
-    fun setHideBottomNavOnWebPages(hide: Boolean) {
-        updateSettings { it.copy(hideBottomNavOnWebPages = hide) }
     }
 
     fun toggleToolbarButton(button: ToolbarButtonType, enabled: Boolean) {

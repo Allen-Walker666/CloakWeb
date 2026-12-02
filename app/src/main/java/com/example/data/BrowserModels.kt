@@ -97,20 +97,20 @@ enum class StartPageWallpaper(val id: String) {
     SUNSET("sunset"),
     GRAPHITE("graphite"),
     BING_DAILY("bing_daily"),
-    PICSUM_RANDOM("picsum_random"),
     CUSTOM("custom");
 
     companion object {
-        fun fromId(id: String?): StartPageWallpaper =
-            entries.firstOrNull { it.id == id } ?: COSMOS
+        fun fromId(id: String?): StartPageWallpaper = when (id) {
+            "picsum_random" -> BING_DAILY
+            else -> entries.firstOrNull { it.id == id } ?: COSMOS
+        }
     }
 }
 
 enum class StartWidgetType(val id: String) {
     CLOCK("clock"),
     WEATHER("weather"),
-    BOOKMARKS("bookmarks"),
-    NEWS("news");
+    BOOKMARKS("bookmarks");
 
     companion object {
         fun fromId(id: String?): StartWidgetType? =
@@ -125,8 +125,7 @@ data class StartWidgetItemConfig(
 
 data class StartWidgetsConfig(
     val items: List<StartWidgetItemConfig> = defaultItems(),
-    val weatherCity: String = "",
-    val newsRssUrl: String = DEFAULT_NEWS_RSS_URL
+    val weatherCity: String = ""
 ) {
     fun normalized(): StartWidgetsConfig {
         val seen = linkedSetOf<StartWidgetType>()
@@ -141,10 +140,7 @@ data class StartWidgetsConfig(
                 valid.add(StartWidgetItemConfig(type = type, enabled = true))
             }
         }
-        return copy(
-            items = valid,
-            newsRssUrl = newsRssUrl.trim().ifBlank { DEFAULT_NEWS_RSS_URL }
-        )
+        return copy(items = valid)
     }
 
     fun isEnabled(type: StartWidgetType): Boolean =
@@ -181,17 +177,13 @@ data class StartWidgetsConfig(
         }
         put("items", arr)
         put("weatherCity", weatherCity)
-        put("newsRssUrl", newsRssUrl)
     }
 
     companion object {
-        const val DEFAULT_NEWS_RSS_URL = "https://news.google.com/rss?hl=ru&gl=RU&ceid=RU:ru"
-
         fun defaultItems(): List<StartWidgetItemConfig> = listOf(
             StartWidgetItemConfig(StartWidgetType.CLOCK, enabled = true),
             StartWidgetItemConfig(StartWidgetType.WEATHER, enabled = true),
-            StartWidgetItemConfig(StartWidgetType.BOOKMARKS, enabled = true),
-            StartWidgetItemConfig(StartWidgetType.NEWS, enabled = true)
+            StartWidgetItemConfig(StartWidgetType.BOOKMARKS, enabled = true)
         )
 
         fun fromJson(obj: JSONObject?): StartWidgetsConfig {
@@ -208,10 +200,7 @@ data class StartWidgetsConfig(
             }
             return StartWidgetsConfig(
                 items = if (parsedItems.isEmpty()) defaultItems() else parsedItems,
-                weatherCity = obj.optString("weatherCity", "").trim(),
-                newsRssUrl = obj.optString("newsRssUrl", DEFAULT_NEWS_RSS_URL)
-                    .trim()
-                    .ifBlank { DEFAULT_NEWS_RSS_URL }
+                weatherCity = obj.optString("weatherCity", "").trim()
             ).normalized()
         }
     }

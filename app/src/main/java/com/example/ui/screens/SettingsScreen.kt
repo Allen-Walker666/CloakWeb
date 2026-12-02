@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -56,7 +57,6 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Newspaper
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
@@ -145,9 +145,7 @@ fun SettingsScreen(
     onToggleStartWidget: (StartWidgetType, Boolean) -> Unit,
     onMoveStartWidget: (StartWidgetType, Int) -> Unit,
     onWeatherCityChange: (String) -> Unit,
-    onNewsRssUrlChange: (String) -> Boolean,
     onAddressBarBottomChange: (Boolean) -> Unit,
-    onHideBottomNavOnWebChange: (Boolean) -> Unit,
     onToggleToolbarButton: (ToolbarButtonType, Boolean) -> Unit,
     onForceDarkWebChange: (Boolean) -> Unit,
     onHideInRecentsChange: (Boolean) -> Unit,
@@ -183,9 +181,12 @@ fun SettingsScreen(
     onWipeNow: () -> Unit,
     onRunSelfTest: () -> Unit,
     onShowMessage: (String) -> Unit,
+    onBack: () -> Unit = {},
     onExternalActivityLaunch: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    BackHandler(onBack = onBack)
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val copiedJsMsg = stringResource(R.string.masking_copied_js)
@@ -195,7 +196,6 @@ fun SettingsScreen(
     val backupImportErrorMsg = stringResource(R.string.settings_backup_import_error)
     val aiBaseUrlInvalidMsg = stringResource(R.string.settings_ai_base_url_invalid)
     val aiSavedMsg = stringResource(R.string.settings_ai_base_url_saved)
-    val rssInvalidMsg = stringResource(R.string.settings_news_rss_invalid)
     val widgetsSavedMsg = stringResource(R.string.settings_news_rss_saved)
 
     val isDark = isCloakDarkTheme(settings.themeMode)
@@ -218,11 +218,9 @@ fun SettingsScreen(
     var openAiKeyVisible by remember { mutableStateOf(false) }
     var openAiModelDraft by remember { mutableStateOf(settings.openAiModel) }
 
-    // Local draft fields for Start Page Widgets (Weather City & News RSS)
+    // Local draft field for Start Page Weather City
     val normalizedWidgets = remember(settings.startWidgets) { settings.startWidgets.normalized() }
     var weatherCityDraft by remember { mutableStateOf(normalizedWidgets.weatherCity) }
-    var newsRssDraft by remember { mutableStateOf(normalizedWidgets.newsRssUrl) }
-    var newsRssError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(settings.geminiApiKey) {
         if (apiKeyDraft != settings.geminiApiKey) {
@@ -252,11 +250,6 @@ fun SettingsScreen(
     LaunchedEffect(normalizedWidgets.weatherCity) {
         if (weatherCityDraft != normalizedWidgets.weatherCity) {
             weatherCityDraft = normalizedWidgets.weatherCity
-        }
-    }
-    LaunchedEffect(normalizedWidgets.newsRssUrl) {
-        if (newsRssDraft != normalizedWidgets.newsRssUrl) {
-            newsRssDraft = normalizedWidgets.newsRssUrl
         }
     }
 
@@ -311,17 +304,35 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "settings_header") {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_title),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = stringResource(R.string.settings_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("settings_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.browser_back_cd)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_title),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -544,7 +555,6 @@ fun SettingsScreen(
                     StartPageWallpaper.SUNSET -> R.string.settings_wallpaper_sunset
                     StartPageWallpaper.GRAPHITE -> R.string.settings_wallpaper_graphite
                     StartPageWallpaper.BING_DAILY -> R.string.settings_wallpaper_bing
-                    StartPageWallpaper.PICSUM_RANDOM -> R.string.settings_wallpaper_picsum
                     StartPageWallpaper.CUSTOM -> R.string.settings_wallpaper_custom
                 }
                 Surface(
@@ -695,13 +705,11 @@ fun SettingsScreen(
                                 StartWidgetType.CLOCK -> R.string.settings_widget_clock
                                 StartWidgetType.WEATHER -> R.string.settings_widget_weather
                                 StartWidgetType.BOOKMARKS -> R.string.settings_widget_bookmarks
-                                StartWidgetType.NEWS -> R.string.settings_widget_news
                             }
                             val widgetIcon = when (item.type) {
                                 StartWidgetType.CLOCK -> Icons.Rounded.AccessTime
                                 StartWidgetType.WEATHER -> Icons.Rounded.WbSunny
                                 StartWidgetType.BOOKMARKS -> Icons.Rounded.Bookmark
-                                StartWidgetType.NEWS -> Icons.Rounded.Newspaper
                             }
                             Surface(
                                 shape = MaterialTheme.shapes.small,
@@ -787,64 +795,10 @@ fun SettingsScreen(
                                 .testTag("settings_weather_city_input")
                         )
 
-                        OutlinedTextField(
-                            value = newsRssDraft,
-                            onValueChange = {
-                                newsRssDraft = it
-                                newsRssError = null
-                            },
-                            singleLine = true,
-                            label = { Text(stringResource(R.string.settings_news_rss_label)) },
-                            placeholder = { Text(stringResource(R.string.settings_news_rss_placeholder)) },
-                            isError = newsRssError != null,
-                            supportingText = newsRssError?.let { msg -> { Text(msg) } },
-                            textStyle = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = JetBrainsMonoFontFamily
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("settings_news_rss_input")
-                        )
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val rssPresets = listOf(
-                                stringResource(R.string.settings_news_preset_google) to StartWidgetsConfig.DEFAULT_NEWS_RSS_URL,
-                                stringResource(R.string.settings_news_preset_habr) to "https://habr.com/ru/rss/articles/?fl=ru",
-                                stringResource(R.string.settings_news_preset_lenta) to "https://lenta.ru/rss/news"
-                            )
-                            rssPresets.forEach { (title, url) ->
-                                FilterChip(
-                                    selected = newsRssDraft.trim() == url,
-                                    onClick = {
-                                        newsRssDraft = url
-                                        newsRssError = null
-                                        onNewsRssUrlChange(url)
-                                        onShowMessage(widgetsSavedMsg)
-                                    },
-                                    label = { Text(title) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedLabelColor = MaterialTheme.colorScheme.primary
-                                    )
-                                )
-                            }
-                        }
-
                         Button(
                             onClick = {
                                 onWeatherCityChange(weatherCityDraft)
-                                if (onNewsRssUrlChange(newsRssDraft)) {
-                                    newsRssError = null
-                                    onShowMessage(widgetsSavedMsg)
-                                } else {
-                                    newsRssError = rssInvalidMsg
-                                }
+                                onShowMessage(widgetsSavedMsg)
                             },
                             modifier = Modifier
                                 .height(48.dp)
@@ -883,16 +837,6 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-
-            item(key = "setting_hide_bottom_nav") {
-                SettingToggleCard(
-                    title = stringResource(R.string.settings_hide_bottom_nav_title),
-                    description = stringResource(R.string.settings_hide_bottom_nav_desc),
-                    checked = settings.hideBottomNavOnWebPages,
-                    testTag = "switch_setting_hide_bottom_nav",
-                    onCheckedChange = onHideBottomNavOnWebChange
                 )
             }
 

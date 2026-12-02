@@ -34,7 +34,6 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
@@ -91,8 +90,7 @@ private enum class AiAssistantMode(
 ) {
     SEARCH("search", R.string.ai_mode_search, Icons.Rounded.Search),
     CLOAK_HELPER("cloak_helper", R.string.ai_mode_cloak_helper, Icons.Rounded.Shield),
-    PAGE("page", R.string.ai_mode_page, Icons.Rounded.Summarize),
-    YOUTUBE("youtube", R.string.ai_mode_youtube, Icons.Rounded.PlayCircle)
+    PAGE("page", R.string.ai_mode_page, Icons.Rounded.Summarize)
 }
 
 private sealed interface AiErrorBanner {
@@ -116,25 +114,17 @@ fun AiAssistantSheet(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    val isYouTubeTab = remember(activeTab.url) { GeminiApiClient.isYouTubeUrl(activeTab.url) }
     val hasPage = !activeTab.isStartPage && !activeTab.isSelfTest && activeTab.url.isNotBlank()
     val missingRequiredKey = GeminiApiClient.providerRequiresKey(settings)
 
     val initialMode = remember(activeTab.id, activeTab.url, activeTab.isStartPage) {
-        when {
-            isYouTubeTab -> AiAssistantMode.YOUTUBE
-            hasPage -> AiAssistantMode.PAGE
-            else -> AiAssistantMode.SEARCH
-        }
+        if (hasPage) AiAssistantMode.PAGE else AiAssistantMode.SEARCH
     }
     var selectedMode by remember { mutableStateOf(initialMode) }
 
     val messages = remember(activeTab.id, selectedMode) { mutableStateListOf<AiChatMessage>() }
     var cachedPageText by remember(activeTab.id, activeTab.url) { mutableStateOf<String?>(null) }
     var questionInput by remember { mutableStateOf("") }
-    var youtubeUrlInput by remember(activeTab.url) {
-        mutableStateOf(if (isYouTubeTab) activeTab.url else "")
-    }
     var isLoading by remember { mutableStateOf(false) }
     var errorBanner by remember { mutableStateOf<AiErrorBanner?>(null) }
 
@@ -142,9 +132,7 @@ fun AiAssistantSheet(
     val emptyPageMsg = stringResource(R.string.ai_sheet_empty_page_text)
     val invalidKeyMsg = stringResource(R.string.ai_sheet_error_invalid_key)
     val summarizeLabel = stringResource(R.string.ai_sheet_action_summarize)
-    val youtubeLabel = stringResource(R.string.ai_sheet_action_youtube)
     val translateLabel = stringResource(R.string.ai_sheet_action_translate)
-    val invalidYtMsg = stringResource(R.string.ai_youtube_invalid_url)
 
     LaunchedEffect(messages.size, isLoading) {
         if (messages.isNotEmpty()) {
@@ -251,31 +239,6 @@ fun AiAssistantSheet(
         }
     }
 
-    fun runYouTubeSummary(targetUrl: String) {
-        val cleaned = targetUrl.trim()
-        if (isLoading) return
-        if (!GeminiApiClient.isYouTubeUrl(cleaned)) {
-            errorBanner = AiErrorBanner.General(invalidYtMsg)
-            return
-        }
-        if (missingRequiredKey) {
-            errorBanner = AiErrorBanner.MissingKey
-            return
-        }
-        errorBanner = null
-        messages.add(AiChatMessage(isUser = true, text = "$youtubeLabel\n$cleaned"))
-        isLoading = true
-        scope.launch {
-            val result = GeminiApiClient.summarizeYouTubeWithProvider(
-                settings = settings,
-                youtubeUrl = cleaned,
-                fallbackPageTitle = if (cleaned == activeTab.url) activeTab.title else ""
-            )
-            isLoading = false
-            handleResult(result)
-        }
-    }
-
     fun sendPrompt(overrideText: String? = null) {
         val q = (overrideText ?: questionInput).trim()
         if (q.isEmpty() || isLoading) return
@@ -304,24 +267,12 @@ fun AiAssistantSheet(
                 )
 
                 AiAssistantMode.PAGE -> {
-                    val text = if (hasPage && !isYouTubeTab) getOrExtractPageText() else ""
+                    val text = if (hasPage) getOrExtractPageText() else ""
                     GeminiApiClient.askAboutPageWithProvider(
                         settings = settings,
                         pageTitle = activeTab.title,
                         pageUrl = activeTab.url,
                         pageText = text,
-                        history = priorHistory,
-                        question = q
-                    )
-                }
-
-                AiAssistantMode.YOUTUBE -> {
-                    val ytUrl = youtubeUrlInput.trim().ifBlank { activeTab.url }
-                    GeminiApiClient.askAboutPageWithProvider(
-                        settings = settings,
-                        pageTitle = activeTab.title.ifBlank { "YouTube видео" },
-                        pageUrl = ytUrl,
-                        pageText = "Ссылка YouTube: $ytUrl",
                         history = priorHistory,
                         question = q
                     )
@@ -704,37 +655,6 @@ fun AiAssistantSheet(
                         }
                     }
                 }
-
-                AiAssistantMode.YOUTUBE -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = youtubeUrlInput,
-                            onValueChange = { youtubeUrlInput = it },
-                            singleLine = true,
-                            enabled = !isLoading,
-                            label = { Text(stringResource(R.string.ai_youtube_url_label)) },
-                            placeholder = { Text("https://youtu.be/...") },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("ai_youtube_url_input")
-                        )
-                        Button(
-                            onClick = { runYouTubeSummary(youtubeUrlInput) },
-                            enabled = !isLoading && youtubeUrlInput.isNotBlank(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("ai_action_youtube")
-                        ) {
-                            Icon(Icons.Rounded.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(youtubeLabel)
-                        }
-                    }
-                }
             }
 
             // Chat / Response history (flexes cleanly above keyboard inside Dialog)
@@ -872,7 +792,6 @@ fun AiAssistantSheet(
                 AiAssistantMode.SEARCH -> R.string.ai_input_search_placeholder
                 AiAssistantMode.CLOAK_HELPER -> R.string.ai_input_cloak_placeholder
                 AiAssistantMode.PAGE -> R.string.ai_sheet_chat_placeholder
-                AiAssistantMode.YOUTUBE -> R.string.ai_input_youtube_placeholder
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
