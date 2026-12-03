@@ -45,6 +45,7 @@ class ProfileStore(private val context: Context) {
     private val wallpaperDimAlphaKey = floatPreferencesKey("settings_wallpaper_dim_alpha")
     private val cardGlassAlphaKey = floatPreferencesKey("settings_card_glass_alpha")
     private val cardGlassBlurKey = floatPreferencesKey("settings_card_glass_blur")
+    private val toolbarOpacityKey = floatPreferencesKey("settings_toolbar_opacity")
     private val showStartClockKey = booleanPreferencesKey("settings_show_start_clock")
     private val startWidgetsKey = stringPreferencesKey("settings_start_widgets_json")
     private val addressBarBottomKey = booleanPreferencesKey("settings_address_bar_bottom")
@@ -62,10 +63,12 @@ class ProfileStore(private val context: Context) {
     private val openLinksInAppsKey = booleanPreferencesKey("settings_open_links_in_apps")
     private val adBlockKey = booleanPreferencesKey("settings_adblock")
     private val jsEnabledKey = booleanPreferencesKey("settings_js_enabled")
+    private val blockAutoplayKey = booleanPreferencesKey("settings_block_autoplay")
     private val textZoomKey = intPreferencesKey("settings_text_zoom")
     private val autoWipeKey = booleanPreferencesKey("settings_auto_wipe")
     private val blockThirdPartyCookiesKey = booleanPreferencesKey("settings_block_3p_cookies")
     private val defaultWebRtcKey = booleanPreferencesKey("settings_default_webrtc")
+    private val blockGeolocationKey = booleanPreferencesKey("settings_block_geolocation")
     private val aiEnabledKey = booleanPreferencesKey("settings_ai_enabled")
     private val aiProviderKey = stringPreferencesKey("settings_ai_provider")
     private val geminiApiKeyKey = stringPreferencesKey("settings_gemini_api_key")
@@ -102,6 +105,7 @@ class ProfileStore(private val context: Context) {
             wallpaperDimAlpha = prefs.getSafeFloat(wallpaperDimAlphaKey, 0.40f).coerceIn(0f, 0.80f),
             cardGlassAlpha = prefs.getSafeFloat(cardGlassAlphaKey, 0.60f).coerceIn(0.18f, 0.92f),
             cardGlassBlur = prefs.getSafeFloat(cardGlassBlurKey, 0.35f).coerceIn(0f, 1f),
+            toolbarOpacity = prefs.getSafeFloat(toolbarOpacityKey, 0.65f).coerceIn(0f, 1f),
             showStartClockWidget = parsedWidgets.isEnabled(StartWidgetType.CLOCK),
             startWidgets = parsedWidgets,
             addressBarAtBottom = prefs.getSafeBoolean(addressBarBottomKey, false),
@@ -119,10 +123,12 @@ class ProfileStore(private val context: Context) {
             openLinksInApps = prefs.getSafeBoolean(openLinksInAppsKey, true),
             adBlockEnabled = prefs.getSafeBoolean(adBlockKey, true),
             javaScriptEnabled = prefs.getSafeBoolean(jsEnabledKey, true),
+            blockAutoplay = prefs.getSafeBoolean(blockAutoplayKey, true),
             textZoomPercent = prefs.getSafeInt(textZoomKey, 100).coerceIn(75, 160),
             autoWipeOnProfileSwitch = prefs.getSafeBoolean(autoWipeKey, true),
             blockThirdPartyCookies = prefs.getSafeBoolean(blockThirdPartyCookiesKey, true),
             defaultWebRtcProtection = prefs.getSafeBoolean(defaultWebRtcKey, true),
+            blockGeolocation = prefs.getSafeBoolean(blockGeolocationKey, true),
             aiEnabled = prefs.getSafeBoolean(aiEnabledKey, true),
             aiProvider = AiProvider.fromId(prefs.getSafeStringOrNull(aiProviderKey)),
             geminiApiKey = prefs.getSafeString(geminiApiKeyKey, ""),
@@ -217,6 +223,7 @@ class ProfileStore(private val context: Context) {
                 prefs[wallpaperDimAlphaKey] = settings.wallpaperDimAlpha
                 prefs[cardGlassAlphaKey] = settings.cardGlassAlpha
                 prefs[cardGlassBlurKey] = settings.cardGlassBlur
+                prefs[toolbarOpacityKey] = settings.toolbarOpacity
                 prefs[showStartClockKey] = settings.startWidgets.isEnabled(StartWidgetType.CLOCK)
                 prefs[startWidgetsKey] = settings.startWidgets.toJson().toString()
                 prefs[addressBarBottomKey] = settings.addressBarAtBottom
@@ -234,10 +241,12 @@ class ProfileStore(private val context: Context) {
                 prefs[openLinksInAppsKey] = settings.openLinksInApps
                 prefs[adBlockKey] = settings.adBlockEnabled
                 prefs[jsEnabledKey] = settings.javaScriptEnabled
+                prefs[blockAutoplayKey] = settings.blockAutoplay
                 prefs[textZoomKey] = settings.textZoomPercent
                 prefs[autoWipeKey] = settings.autoWipeOnProfileSwitch
                 prefs[blockThirdPartyCookiesKey] = settings.blockThirdPartyCookies
                 prefs[defaultWebRtcKey] = settings.defaultWebRtcProtection
+                prefs[blockGeolocationKey] = settings.blockGeolocation
                 prefs[aiEnabledKey] = settings.aiEnabled
                 prefs[aiProviderKey] = settings.aiProvider.id
                 prefs[geminiApiKeyKey] = settings.geminiApiKey

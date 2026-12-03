@@ -289,6 +289,7 @@ data class BrowserSettings(
     val wallpaperDimAlpha: Float = 0.40f,
     val cardGlassAlpha: Float = 0.60f,
     val cardGlassBlur: Float = 0.35f,
+    val toolbarOpacity: Float = 0.65f,
     val showStartClockWidget: Boolean = true,
     val startWidgets: StartWidgetsConfig = StartWidgetsConfig(),
     val addressBarAtBottom: Boolean = false,
@@ -306,10 +307,12 @@ data class BrowserSettings(
     val openLinksInApps: Boolean = true,
     val adBlockEnabled: Boolean = true,
     val javaScriptEnabled: Boolean = true,
+    val blockAutoplay: Boolean = true,
     val textZoomPercent: Int = 100,
     val autoWipeOnProfileSwitch: Boolean = true,
     val blockThirdPartyCookies: Boolean = true,
     val defaultWebRtcProtection: Boolean = true,
+    val blockGeolocation: Boolean = true,
     val aiEnabled: Boolean = true,
     val aiProvider: AiProvider = AiProvider.POLLINATIONS_FREE,
     val geminiApiKey: String = "",
@@ -318,6 +321,14 @@ data class BrowserSettings(
     val openAiBaseUrl: String = AiModelOption.DEFAULT_OPENAI_BASE_URL,
     val openAiApiKey: String = "",
     val openAiModel: String = AiModelOption.DEFAULT_OPENAI_MODEL
+)
+
+data class InstalledExtensionItem(
+    val id: String,
+    val name: String,
+    val version: String,
+    val description: String = "",
+    val enabled: Boolean = true
 )
 
 data class BrowserTab(

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FindInPage
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
@@ -646,6 +647,7 @@ internal fun BrowserToolbar(
     onOpenTabs: () -> Unit,
     onOpenProfileSheet: () -> Unit,
     onOpenProfilesTab: () -> Unit,
+    onOpenExtensions: () -> Unit = {},
     onOpenSettingsTab: () -> Unit,
     onCreateTempAccount: () -> Unit,
     onOpenTempAccountPanel: () -> Unit,
@@ -1033,6 +1035,21 @@ internal fun BrowserToolbar(
                             onOpenProfilesTab()
                         },
                         modifier = Modifier.testTag("browser_menu_profiles")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_menu_extensions)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Extension,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenExtensions()
+                        },
+                        modifier = Modifier.testTag("browser_menu_extensions")
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.browser_menu_open_settings)) },

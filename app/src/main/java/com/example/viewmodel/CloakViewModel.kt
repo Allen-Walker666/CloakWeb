@@ -18,8 +18,10 @@ import com.example.data.BrowserTab
 import com.example.data.DeviceCategoryFilter
 import com.example.data.DeviceProfile
 import com.example.data.GeckoEngineManager
+import com.example.data.GeckoExtensionManager
 import com.example.data.GeminiApiClient
 import com.example.data.HistoryEntry
+import com.example.data.InstalledExtensionItem
 import com.example.data.IpGeoResult
 import com.example.data.IpGeoService
 import com.example.data.MailTmUnauthorizedException
@@ -87,6 +89,11 @@ data class CloakUiState(
     val tempInboxMessages: List<TempMailMessage> = emptyList(),
     val isRefreshingTempInbox: Boolean = false,
     val tempInboxError: String? = null,
+    val installedExtensions: List<InstalledExtensionItem> = emptyList(),
+    val isLoadingExtensions: Boolean = false,
+    val isInstallingExtension: Boolean = false,
+    val extensionActionId: String? = null,
+    val extensionError: String? = null,
     val snackbarMessage: String? = null
 ) {
     val activeProfile: DeviceProfile?
@@ -111,6 +118,7 @@ data class CloakUiState(
 
     companion object {
         const val SELF_TEST_URL = "https://cloakweb.local/fingerprint-test"
+        const val SELF_TEST_DISPLAY_TITLE = "Тест отпечатка (Локальный)"
     }
 }
 
@@ -346,7 +354,7 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                 isStartPage = false,
                 isSelfTest = true,
                 url = CloakUiState.SELF_TEST_URL,
-                title = "Тест отпечатка",
+                title = CloakUiState.SELF_TEST_DISPLAY_TITLE,
                 reloadNonce = it.reloadNonce + 1L
             )
         }
@@ -356,7 +364,11 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return
 
-        if (trimmed.equals(CloakUiState.SELF_TEST_URL, ignoreCase = true)) {
+        if (
+            trimmed.equals(CloakUiState.SELF_TEST_URL, ignoreCase = true) ||
+            trimmed.equals(CloakUiState.SELF_TEST_DISPLAY_TITLE, ignoreCase = true) ||
+            trimmed.lowercase().contains("cloakweb.local")
+        ) {
             openSelfTestInActiveTab()
             return
         }
@@ -1413,6 +1425,11 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings { it.copy(cardGlassBlur = clamped) }
     }
 
+    fun setToolbarOpacity(opacity: Float) {
+        val clamped = opacity.coerceIn(0f, 1f)
+        updateSettings { it.copy(toolbarOpacity = clamped) }
+    }
+
     fun setShowStartClockWidget(show: Boolean) {
         updateSettings {
             it.copy(
@@ -1474,6 +1491,10 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(profileSyncNonce = it.profileSyncNonce + 1L) }
     }
 
+    fun setBlockAutoplay(enabled: Boolean) {
+        updateSettings { it.copy(blockAutoplay = enabled) }
+    }
+
     fun setTextZoomPercent(percent: Int) {
         val clamped = percent.coerceIn(75, 160)
         updateSettings { it.copy(textZoomPercent = clamped) }
@@ -1489,6 +1510,181 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDefaultWebRtcProtection(enabled: Boolean) {
         updateSettings { it.copy(defaultWebRtcProtection = enabled) }
+    }
+
+    fun setBlockGeolocation(enabled: Boolean) {
+        updateSettings { it.copy(blockGeolocation = enabled) }
+    }
+
+    // ---- GeckoView WebExtensions (.xpi) ----
+
+    fun refreshInstalledExtensions() {
+        if (_uiState.value.isLoadingExtensions) return
+        _uiState.update { it.copy(isLoadingExtensions = true, extensionError = null) }
+        viewModelScope.launch {
+            val snapshot = _uiState.value
+            val result = GeckoExtensionManager.listExtensions(
+                context = getApplication(),
+                settings = snapshot.settings,
+                activeProfile = snapshot.activeProfile
+            )
+            result.onSuccess { list ->
+                _uiState.update {
+                    it.copy(
+                        installedExtensions = list,
+                        isLoadingExtensions = false,
+                        extensionError = null
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingExtensions = false,
+                        extensionError = err.message ?: "Не удалось загрузить список расширений"
+                    )
+                }
+            }
+        }
+    }
+
+    fun installUBlockOrigin() {
+        if (_uiState.value.isInstallingExtension) return
+        _uiState.update { it.copy(isInstallingExtension = true, extensionError = null) }
+        viewModelScope.launch {
+            val snapshot = _uiState.value
+            val result = GeckoExtensionManager.installUBlockOrigin(
+                context = getApplication(),
+                settings = snapshot.settings,
+                activeProfile = snapshot.activeProfile
+            )
+            result.onSuccess { installed ->
+                val list = GeckoExtensionManager.listExtensions(
+                    context = getApplication(),
+                    settings = _uiState.value.settings,
+                    activeProfile = _uiState.value.activeProfile
+                ).getOrElse { current ->
+                    (_uiState.value.installedExtensions.filterNot { it.id == installed.id } + installed)
+                        .sortedBy { it.name.lowercase() }
+                }
+                _uiState.update {
+                    it.copy(
+                        installedExtensions = list,
+                        isInstallingExtension = false,
+                        extensionError = null,
+                        snackbarMessage = "Установлено расширение: ${installed.name} v${installed.version}"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isInstallingExtension = false,
+                        extensionError = err.message ?: "Ошибка установки uBlock Origin",
+                        snackbarMessage = err.message ?: "Не удалось установить uBlock Origin"
+                    )
+                }
+            }
+        }
+    }
+
+    fun installXpiFromUri(uri: Uri) {
+        if (_uiState.value.isInstallingExtension) return
+        _uiState.update { it.copy(isInstallingExtension = true, extensionError = null) }
+        viewModelScope.launch {
+            val snapshot = _uiState.value
+            val result = GeckoExtensionManager.installFromContentUri(
+                context = getApplication(),
+                sourceUri = uri,
+                settings = snapshot.settings,
+                activeProfile = snapshot.activeProfile
+            )
+            result.onSuccess { installed ->
+                val list = GeckoExtensionManager.listExtensions(
+                    context = getApplication(),
+                    settings = _uiState.value.settings,
+                    activeProfile = _uiState.value.activeProfile
+                ).getOrElse {
+                    (_uiState.value.installedExtensions.filterNot { it.id == installed.id } + installed)
+                        .sortedBy { it.name.lowercase() }
+                }
+                _uiState.update {
+                    it.copy(
+                        installedExtensions = list,
+                        isInstallingExtension = false,
+                        extensionError = null,
+                        snackbarMessage = "Установлено расширение: ${installed.name} v${installed.version}"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isInstallingExtension = false,
+                        extensionError = err.message ?: "Ошибка установки .xpi файла",
+                        snackbarMessage = err.message ?: "Не удалось установить .xpi файл"
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleExtensionEnabled(extensionId: String, enabled: Boolean) {
+        if (_uiState.value.extensionActionId != null) return
+        _uiState.update { it.copy(extensionActionId = extensionId, extensionError = null) }
+        viewModelScope.launch {
+            val snapshot = _uiState.value
+            val result = GeckoExtensionManager.setExtensionEnabled(
+                context = getApplication(),
+                extensionId = extensionId,
+                enabled = enabled,
+                settings = snapshot.settings,
+                activeProfile = snapshot.activeProfile
+            )
+            result.onSuccess { updatedList ->
+                _uiState.update {
+                    it.copy(
+                        installedExtensions = updatedList,
+                        extensionActionId = null,
+                        snackbarMessage = if (enabled) "Расширение включено" else "Расширение отключено"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        extensionActionId = null,
+                        extensionError = err.message ?: "Не удалось изменить состояние расширения"
+                    )
+                }
+            }
+        }
+    }
+
+    fun uninstallExtension(extensionId: String) {
+        if (_uiState.value.extensionActionId != null) return
+        _uiState.update { it.copy(extensionActionId = extensionId, extensionError = null) }
+        viewModelScope.launch {
+            val snapshot = _uiState.value
+            val result = GeckoExtensionManager.uninstallExtension(
+                context = getApplication(),
+                extensionId = extensionId,
+                settings = snapshot.settings,
+                activeProfile = snapshot.activeProfile
+            )
+            result.onSuccess { updatedList ->
+                _uiState.update {
+                    it.copy(
+                        installedExtensions = updatedList,
+                        extensionActionId = null,
+                        snackbarMessage = "Расширение удалено"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        extensionActionId = null,
+                        extensionError = err.message ?: "Не удалось удалить расширение"
+                    )
+                }
+            }
+        }
     }
 
     fun requestSessionWipe() {

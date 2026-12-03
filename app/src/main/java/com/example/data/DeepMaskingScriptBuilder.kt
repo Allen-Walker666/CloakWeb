@@ -715,16 +715,21 @@ applyDeepMasking(profile);
      * Builds an embedded local diagnostic HTML page that executes real browser JS probes
      * inside the masked WebView so the user can immediately verify all 8 masking vectors.
      */
-    fun buildSelfCheckHtml(profile: DeviceProfile, desktopMode: Boolean = false): String {
+    fun buildSelfCheckHtml(
+        profile: DeviceProfile,
+        desktopMode: Boolean = false,
+        blockGeolocation: Boolean = true
+    ): String {
         val injection = buildInjectionScript(profile, desktopMode)
         val acceptLang = JSONObject.quote(profile.locale.buildAcceptLanguageHeader())
+        val geoMaskFlag = if (blockGeolocation) "true" else "false"
         return """
 <!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>CloakWeb • Тест отпечатка</title>
+<title>Тест отпечатка (Локальный)</title>
 <script>
 $injection
 </script>
@@ -742,7 +747,7 @@ $injection
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    padding: 16px;
+    padding: 88px 16px 104px 16px;
     background: var(--bg);
     color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -831,9 +836,9 @@ $injection
 </head>
 <body>
   <div class="hero">
-    <div class="badge">LIVE JS PROBE • 8 ВЕКТОРОВ</div>
+    <div class="badge">LIVE JS PROBE • ЛОКАЛЬНЫЙ ТЕСТ</div>
     <h1>Диагностика отпечатка и заголовков</h1>
-    <p class="sub">Все значения ниже считаны напрямую из JavaScript-окружения страницы после инъекции applyDeepMasking и отключения X-Requested-With / WebView Debugging.</p>
+    <p class="sub">Автономная локальная проверка прямо внутри Mozilla GeckoView без сетевых запросов. Все значения считаны из JS-окружения после инъекции applyDeepMasking.</p>
   </div>
 
   <div class="card">
@@ -862,7 +867,7 @@ $injection
   </div>
 
   <div class="card">
-    <div class="card-title"><span>6. Canvas (шум)</span><span class="pill">LIVE</span></div>
+    <div class="card-title"><span>6. Canvas (шум и хеш)</span><span class="pill">LIVE</span></div>
     <div id="sec-canvas"></div>
     <canvas id="probe-canvas" width="280" height="46"></canvas>
   </div>
@@ -878,9 +883,15 @@ $injection
     <div id="sec-webrtc"></div>
   </div>
 
+  <div class="card">
+    <div class="card-title"><span>9. Геолокация (GPS)</span><span class="pill">LIVE</span></div>
+    <div id="sec-geo"></div>
+  </div>
+
 <script>
   function addRow(containerId, key, value) {
     const el = document.getElementById(containerId);
+    if (!el) return;
     const row = document.createElement('div');
     row.className = 'row';
     const k = document.createElement('span');
@@ -904,10 +915,10 @@ $injection
   }
 
   // 1. Navigator
-  addRow('sec-nav', 'userAgent', navigator.userAgent);
-  addRow('sec-nav', 'platform', navigator.platform);
+  addRow('sec-nav', 'navigator.userAgent', navigator.userAgent);
+  addRow('sec-nav', 'navigator.platform', navigator.platform);
   addRow('sec-nav', 'hardwareConcurrency', navigator.hardwareConcurrency + ' cores');
-  addRow('sec-nav', 'deviceMemory', navigator.deviceMemory === undefined ? 'undefined (Safari/FF)' : navigator.deviceMemory + ' GB');
+  addRow('sec-nav', 'deviceMemory', navigator.deviceMemory === undefined ? 'undefined (Gecko/Safari)' : navigator.deviceMemory + ' GB');
   addRow('sec-nav', 'language', navigator.language);
   addRow('sec-nav', 'languages', (navigator.languages || []).join(', '));
   addRow('sec-nav', 'webdriver', navigator.webdriver);
@@ -927,7 +938,7 @@ $injection
         addRow('sec-uach', 'error', e.message);
       }
     } else {
-      addRow('sec-uach', 'status', 'undefined (authentic Safari / iOS / Firefox)');
+      addRow('sec-uach', 'status', 'undefined (authentic Firefox / Safari / iOS)');
     }
   })();
 
@@ -951,8 +962,11 @@ $injection
     glCanvas.height = 16;
     const gl = glCanvas.getContext('webgl', { antialias: false, preserveDrawingBuffer: false });
     if (gl) {
-      addRow('sec-webgl', 'VENDOR (37445)', gl.getParameter(37445));
-      addRow('sec-webgl', 'RENDERER (37446)', gl.getParameter(37446));
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      const vendorParam = dbg ? dbg.UNMASKED_VENDOR_WEBGL : 37445;
+      const rendererParam = dbg ? dbg.UNMASKED_RENDERER_WEBGL : 37446;
+      addRow('sec-webgl', 'VENDOR', gl.getParameter(vendorParam) || gl.getParameter(gl.VENDOR));
+      addRow('sec-webgl', 'RENDERER', gl.getParameter(rendererParam) || gl.getParameter(gl.RENDERER));
       const loseCtx = gl.getExtension('WEBGL_lose_context');
       if (loseCtx) loseCtx.loseContext();
     } else {
@@ -973,7 +987,7 @@ $injection
     ctx.strokeRect(4, 4, 272, 38);
     const dataUrl = c.toDataURL();
     const px = ctx.getImageData(0, 0, 1, 1).data;
-    addRow('sec-canvas', 'toDataURL() hash', '#' + fastHash(dataUrl));
+    addRow('sec-canvas', 'Canvas hash', '#' + fastHash(dataUrl));
     addRow('sec-canvas', 'pixel (0,0) RGBA', px[0] + ', ' + px[1] + ', ' + px[2] + ', ' + px[3]);
   } catch (e) {
     addRow('sec-canvas', 'error', e.message);
@@ -994,9 +1008,8 @@ $injection
 
   // 8. WebRTC & Headers
   (async () => {
-    addRow('sec-webrtc', 'X-Requested-With', 'Disabled (empty allow-list)');
     addRow('sec-webrtc', 'HTTP Accept-Language', $acceptLang);
-    addRow('sec-webrtc', 'WebView Debugging', 'Disabled (false)');
+    addRow('sec-webrtc', 'Remote Debugging', 'Disabled (false)');
     if (!window.RTCPeerConnection) {
       addRow('sec-webrtc', 'RTCPeerConnection', 'Unavailable');
       return;
@@ -1030,6 +1043,46 @@ $injection
       }, 650);
     } catch (e) {
       addRow('sec-webrtc', 'Probe status', 'Blocked (' + e.message + ')');
+    }
+  })();
+
+  // 9. Geolocation
+  (async () => {
+    const blockedBySetting = $geoMaskFlag;
+    addRow('sec-geo', 'GPS защита CloakWeb', blockedBySetting ? 'Включена (запросы блокируются)' : 'Разрешена по запросу');
+    addRow('sec-geo', 'navigator.geolocation', navigator.geolocation ? 'API доступен' : 'Отключён');
+    if (navigator.permissions && navigator.permissions.query) {
+      try {
+        const perm = await navigator.permissions.query({ name: 'geolocation' });
+        addRow('sec-geo', 'permissions.state', perm.state);
+      } catch (e) {
+        addRow('sec-geo', 'permissions.state', 'unavailable');
+      }
+    }
+    if (navigator.geolocation && navigator.geolocation.getCurrentPosition) {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        addRow('sec-geo', 'getCurrentPosition()', val);
+      };
+      const timer = setTimeout(() => done('Заблокировано / таймаут (координаты не раскрыты)'), 1200);
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            clearTimeout(timer);
+            done('Разрешено: ' + pos.coords.latitude.toFixed(4) + ', ' + pos.coords.longitude.toFixed(4));
+          },
+          (err) => {
+            clearTimeout(timer);
+            done('Запрещено (code ' + err.code + ': ' + (err.message || 'denied') + ')');
+          },
+          { timeout: 1000, maximumAge: 0 }
+        );
+      } catch (e) {
+        clearTimeout(timer);
+        done('Заблокировано (' + e.message + ')');
+      }
     }
   })();
 </script>

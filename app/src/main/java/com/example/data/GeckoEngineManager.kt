@@ -28,7 +28,7 @@ object GeckoEngineManager {
 
     private const val CONFIG_FILE_NAME = "cloakweb-geckoview-config.yaml"
     private const val EXTRACTOR_EXTENSION_URI = "resource://android/assets/cloak_extractor/"
-    private const val EXTRACTOR_EXTENSION_ID = "cloakweb-extractor@cloakweb.local"
+    internal const val EXTRACTOR_EXTENSION_ID = "cloakweb-extractor@cloakweb.local"
     private const val EXTRACTOR_NATIVE_APP = "cloakweb_extractor"
 
     private val GOOGLE_AUTH_HOSTS = setOf(
@@ -126,6 +126,8 @@ object GeckoEngineManager {
             .contentBlocking(contentBlockingSettings)
             .preferredColorScheme(resolveColorScheme(settings))
             .aboutConfigEnabled(true)
+            .extensionsProcessEnabled(true)
+            .extensionsWebAPIEnabled(true)
             .javaScriptEnabled(settings.javaScriptEnabled)
             .automaticFontSizeAdjustment(false)
             .fontSizeFactor(settings.textZoomPercent / 100f)

@@ -49,6 +49,7 @@ object BackupManager {
                 put("wallpaperDimAlpha", settings.wallpaperDimAlpha.toDouble())
                 put("cardGlassAlpha", settings.cardGlassAlpha.toDouble())
                 put("cardGlassBlur", settings.cardGlassBlur.toDouble())
+                put("toolbarOpacity", settings.toolbarOpacity.toDouble())
                 put("showStartClockWidget", settings.showStartClockWidget)
                 put("startWidgets", settings.startWidgets.toJson())
                 put("addressBarAtBottom", settings.addressBarAtBottom)
@@ -62,10 +63,12 @@ object BackupManager {
                 put("openLinksInApps", settings.openLinksInApps)
                 put("adBlockEnabled", settings.adBlockEnabled)
                 put("javaScriptEnabled", settings.javaScriptEnabled)
+                put("blockAutoplay", settings.blockAutoplay)
                 put("textZoomPercent", settings.textZoomPercent)
                 put("autoWipeOnProfileSwitch", settings.autoWipeOnProfileSwitch)
                 put("blockThirdPartyCookies", settings.blockThirdPartyCookies)
                 put("defaultWebRtcProtection", settings.defaultWebRtcProtection)
+                put("blockGeolocation", settings.blockGeolocation)
                 put("aiEnabled", settings.aiEnabled)
                 put("aiProvider", settings.aiProvider.id)
                 put("aiModel", settings.aiModel)
@@ -139,6 +142,8 @@ object BackupManager {
                     .toFloat().coerceIn(0.18f, 0.92f),
                 cardGlassBlur = sObj.optDouble("cardGlassBlur", currentSettings.cardGlassBlur.toDouble())
                     .toFloat().coerceIn(0f, 1f),
+                toolbarOpacity = sObj.optDouble("toolbarOpacity", currentSettings.toolbarOpacity.toDouble())
+                    .toFloat().coerceIn(0f, 1f),
                 showStartClockWidget = sObj.optBoolean("showStartClockWidget", currentSettings.showStartClockWidget),
                 startWidgets = sObj.optJSONObject("startWidgets")
                     ?.let { StartWidgetsConfig.fromJson(it) }
@@ -162,6 +167,7 @@ object BackupManager {
                 openLinksInApps = sObj.optBoolean("openLinksInApps", currentSettings.openLinksInApps),
                 adBlockEnabled = sObj.optBoolean("adBlockEnabled", currentSettings.adBlockEnabled),
                 javaScriptEnabled = sObj.optBoolean("javaScriptEnabled", currentSettings.javaScriptEnabled),
+                blockAutoplay = sObj.optBoolean("blockAutoplay", currentSettings.blockAutoplay),
                 textZoomPercent = sObj.optInt("textZoomPercent", currentSettings.textZoomPercent).coerceIn(75, 160),
                 autoWipeOnProfileSwitch = sObj.optBoolean(
                     "autoWipeOnProfileSwitch",
@@ -174,6 +180,10 @@ object BackupManager {
                 defaultWebRtcProtection = sObj.optBoolean(
                     "defaultWebRtcProtection",
                     currentSettings.defaultWebRtcProtection
+                ),
+                blockGeolocation = sObj.optBoolean(
+                    "blockGeolocation",
+                    currentSettings.blockGeolocation
                 ),
                 aiEnabled = sObj.optBoolean("aiEnabled", currentSettings.aiEnabled),
                 aiProvider = AiProvider.fromId(sObj.optString("aiProvider", currentSettings.aiProvider.id)),

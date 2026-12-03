@@ -75,6 +75,7 @@ import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.HistorySheet
 import com.example.ui.screens.ProfilePassportSheet
 import com.example.ui.screens.ProfilesScreen
+import com.example.ui.screens.SettingsCategory
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TabSwitcherSheet
 import com.example.ui.screens.WallpaperGalleryScreen
@@ -201,6 +202,33 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private var xpiCallback: ((Uri?) -> Unit)? = null
+
+    private val pickXpiLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val cb = xpiCallback
+        xpiCallback = null
+        cb?.invoke(uri)
+    }
+
+    fun openXpiPicker(onPicked: (Uri?) -> Unit) {
+        xpiCallback = onPicked
+        runCatching {
+            pickXpiLauncher.launch(
+                arrayOf(
+                    "application/x-xpinstall",
+                    "application/zip",
+                    "application/octet-stream",
+                    "*/*"
+                )
+            )
+        }.onFailure {
+            xpiCallback = null
+            onPicked(null)
+        }
+    }
+
     fun openWebFileChooser(
         acceptTypes: Array<String>?,
         allowMultiple: Boolean = true,
@@ -313,6 +341,7 @@ class MainActivity : FragmentActivity() {
         runCatching { activeFileCallback?.invoke(null) }
         activeFileCallback = null
         wallpaperCallback = null
+        xpiCallback = null
         super.onDestroy()
     }
 }
@@ -513,6 +542,7 @@ private fun CloakWebApp(
     val blockedUrlText = stringResource(R.string.browser_blocked_scheme)
     val wallpaperErrorText = stringResource(R.string.settings_wallpaper_error)
     var isFullscreenVideo by remember { mutableStateOf(false) }
+    var settingsInitialCategory by remember { mutableStateOf(SettingsCategory.APPEARANCE) }
 
     val isBrowserRoute = currentRoute == ROUTE_BROWSER
 
@@ -596,7 +626,15 @@ private fun CloakWebApp(
                     onOpenHistorySheet = { viewModel.setShowHistorySheet(true) },
                     onOpenProfileSheet = { viewModel.setShowProfileSheet(true) },
                     onOpenProfilesTab = { navController.navigateTopLevel(ROUTE_PROFILES) },
-                    onOpenSettings = { navController.navigateTopLevel(ROUTE_SETTINGS) },
+                    onOpenExtensions = {
+                        settingsInitialCategory = SettingsCategory.EXTENSIONS
+                        viewModel.refreshInstalledExtensions()
+                        navController.navigateTopLevel(ROUTE_SETTINGS)
+                    },
+                    onOpenSettings = {
+                        settingsInitialCategory = SettingsCategory.APPEARANCE
+                        navController.navigateTopLevel(ROUTE_SETTINGS)
+                    },
                     onLockApp = viewModel::lockAppIfEnabled,
                     onFullscreenChanged = { isFullscreenVideo = it },
                     onTabNavigationUpdate = viewModel::onTabNavigationUpdate,
@@ -668,6 +706,12 @@ private fun CloakWebApp(
                     activeProfile = state.activeProfile,
                     historyCount = state.history.size,
                     documentStartSupported = state.documentStartSupported,
+                    installedExtensions = state.installedExtensions,
+                    isLoadingExtensions = state.isLoadingExtensions,
+                    isInstallingExtension = state.isInstallingExtension,
+                    extensionActionId = state.extensionActionId,
+                    extensionError = state.extensionError,
+                    initialExpandedCategory = settingsInitialCategory,
                     onThemeModeChange = viewModel::setThemeMode,
                     onAccentColorChange = viewModel::setAccentColor,
                     onUiScaleChange = viewModel::setUiScale,
@@ -676,6 +720,7 @@ private fun CloakWebApp(
                             launchSingleTop = true
                         }
                     },
+                    onToolbarOpacityChange = viewModel::setToolbarOpacity,
                     onToggleStartWidget = viewModel::toggleStartWidget,
                     onMoveStartWidget = viewModel::moveStartWidget,
                     onWeatherCityChange = viewModel::setWeatherCity,
@@ -703,10 +748,12 @@ private fun CloakWebApp(
                     onOpenLinksInAppsChange = viewModel::setOpenLinksInApps,
                     onAdBlockChange = viewModel::setAdBlockEnabled,
                     onJavaScriptChange = viewModel::setJavaScriptEnabled,
+                    onBlockAutoplayChange = viewModel::setBlockAutoplay,
                     onTextZoomChange = viewModel::setTextZoomPercent,
                     onAutoWipeChange = viewModel::setAutoWipeOnProfileSwitch,
                     onBlockThirdPartyCookiesChange = viewModel::setBlockThirdPartyCookies,
                     onDefaultWebRtcChange = viewModel::setDefaultWebRtcProtection,
+                    onBlockGeolocationChange = viewModel::setBlockGeolocation,
                     onToggleLayer = viewModel::toggleLayer,
                     onCanvasNoiseChange = viewModel::updateCanvasNoise,
                     onRectsNoiseChange = viewModel::updateRectsNoise,
@@ -717,6 +764,21 @@ private fun CloakWebApp(
                         viewModel.openSelfTestInActiveTab()
                         navController.navigateTopLevel(ROUTE_BROWSER)
                     },
+                    onRefreshExtensions = viewModel::refreshInstalledExtensions,
+                    onInstallUBlockOrigin = viewModel::installUBlockOrigin,
+                    onPickXpiFile = {
+                        val activity = context as? MainActivity
+                        if (activity != null) {
+                            onExternalActivityLaunch()
+                            activity.openXpiPicker { uri ->
+                                if (uri != null) {
+                                    viewModel.installXpiFromUri(uri)
+                                }
+                            }
+                        }
+                    },
+                    onToggleExtensionEnabled = viewModel::toggleExtensionEnabled,
+                    onUninstallExtension = viewModel::uninstallExtension,
                     onShowMessage = viewModel::showMessage,
                     onExternalActivityLaunch = onExternalActivityLaunch,
                     onBack = { navController.navigateTopLevel(ROUTE_BROWSER) }
@@ -751,7 +813,10 @@ private fun CloakWebApp(
             onDismiss = { viewModel.setShowProfileSheet(false) },
             onRegenerate = { viewModel.regenerateProfile(activeProfile.id) },
             onOpenProfiles = { navController.navigateTopLevel(ROUTE_PROFILES) },
-            onOpenSettings = { navController.navigateTopLevel(ROUTE_SETTINGS) }
+            onOpenSettings = {
+                settingsInitialCategory = SettingsCategory.APPEARANCE
+                navController.navigateTopLevel(ROUTE_SETTINGS)
+            }
         )
     }
 

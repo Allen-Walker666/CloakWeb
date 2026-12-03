@@ -147,6 +147,7 @@ fun BrowserScreen(
     onOpenHistorySheet: () -> Unit,
     onOpenProfileSheet: () -> Unit,
     onOpenProfilesTab: () -> Unit,
+    onOpenExtensions: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onLockApp: () -> Unit,
     onFullscreenChanged: (Boolean) -> Unit,
@@ -557,6 +558,21 @@ fun BrowserScreen(
         }
 
         if (scheme == "http" || scheme == "https") {
+            if (parsedUri?.host.equals("cloakweb.local", ignoreCase = true)) {
+                currentProfile?.let { profile ->
+                    val html = DeepMaskingScriptBuilder.buildSelfCheckHtml(
+                        profile = profile,
+                        desktopMode = currentSettings.desktopMode,
+                        blockGeolocation = currentSettings.blockGeolocation
+                    )
+                    runCatching {
+                        session.load(
+                            GeckoSession.Loader().data(html.toByteArray(Charsets.UTF_8), "text/html")
+                        )
+                    }
+                }
+                return GeckoResult.fromValue(AllowOrDeny.DENY)
+            }
             val isGoogleAuth = GeckoEngineManager.isGoogleAuthUrl(rawUri)
             if (isGoogleAuth != wasGoogleAuth) {
                 currentProfile?.let { profile ->
@@ -1049,6 +1065,35 @@ fun BrowserScreen(
 
         session.promptDelegate = createSharedPromptDelegate()
 
+        session.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission
+            ): GeckoResult<Int> {
+                val decision = when (perm.permission) {
+                    GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> {
+                        if (currentSettings.blockGeolocation) {
+                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                        } else {
+                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                        }
+                    }
+
+                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE,
+                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE -> {
+                        if (currentSettings.blockAutoplay) {
+                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                        } else {
+                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                        }
+                    }
+
+                    else -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+                }
+                return GeckoResult.fromValue(decision)
+            }
+        }
+
         session.historyDelegate = object : GeckoSession.HistoryDelegate {
             override fun onVisited(
                 session: GeckoSession,
@@ -1075,9 +1120,13 @@ fun BrowserScreen(
     }
 
     // Sync address bar text with active tab URL when unfocused
-    LaunchedEffect(activeTab.id, activeTab.url, activeTab.isStartPage, isAddressBarFocused) {
+    LaunchedEffect(activeTab.id, activeTab.url, activeTab.isStartPage, activeTab.isSelfTest, isAddressBarFocused) {
         if (!isAddressBarFocused) {
-            val targetText = if (activeTab.isStartPage) "" else activeTab.url
+            val targetText = when {
+                activeTab.isStartPage -> ""
+                activeTab.isSelfTest -> CloakUiState.SELF_TEST_DISPLAY_TITLE
+                else -> activeTab.url
+            }
             if (addressFieldValue.text != targetText) {
                 addressFieldValue = TextFieldValue(
                     text = targetText,
@@ -1227,9 +1276,13 @@ fun BrowserScreen(
             holder.lastLoadedReloadNonce = activeTab.reloadNonce
             runCatching {
                 if (activeTab.isSelfTest) {
-                    val html = DeepMaskingScriptBuilder.buildSelfCheckHtml(profile, state.isDesktopMode)
+                    val html = DeepMaskingScriptBuilder.buildSelfCheckHtml(
+                        profile = profile,
+                        desktopMode = state.isDesktopMode,
+                        blockGeolocation = state.settings.blockGeolocation
+                    )
                     holder.session.load(
-                        GeckoSession.Loader().data(html, "text/html")
+                        GeckoSession.Loader().data(html.toByteArray(Charsets.UTF_8), "text/html")
                     )
                 } else if (settingsChanged && targetUrl == holder.currentUrl && !containerChanged) {
                     holder.session.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
@@ -1325,7 +1378,9 @@ fun BrowserScreen(
                 isDark = isDarkTheme
             )
             if (!holder.closed.get()) {
-                holder.session.load(GeckoSession.Loader().data(html, "text/html"))
+                holder.session.load(
+                    GeckoSession.Loader().data(html.toByteArray(Charsets.UTF_8), "text/html")
+                )
                 onShowMessage(readerEnabledMsg)
             }
         }
@@ -1502,12 +1557,15 @@ fun BrowserScreen(
     val showPageActions = !activeTab.isStartPage && !activeTab.isSelfTest && activeTab.url.isNotBlank()
     val showBrowserBars = !isFullscreenContent
 
+    val toolbarAlpha = state.settings.toolbarOpacity.coerceIn(0f, 1f)
     val translucentBarBg = if (isDarkTheme || activeTab.isStartPage) {
-        Color.Black.copy(alpha = 0.65f)
+        Color.Black.copy(alpha = toolbarAlpha)
     } else {
-        MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+        MaterialTheme.colorScheme.surface.copy(alpha = toolbarAlpha)
     }
-    val translucentBorderColor = Color.White.copy(alpha = 0.12f)
+    val translucentBorderColor = Color.White.copy(
+        alpha = if (toolbarAlpha <= 0.01f) 0f else (toolbarAlpha * 0.185f).coerceAtMost(0.14f)
+    )
 
     val topOverlayPaddingDp = with(density) { topBarHeightPx.toDp() }
     val bottomOverlayPaddingDp = with(density) { bottomBarHeightPx.toDp() }
@@ -1905,6 +1963,7 @@ fun BrowserScreen(
                                 onOpenTabs = onOpenTabsSheet,
                                 onOpenProfileSheet = onOpenProfileSheet,
                                 onOpenProfilesTab = onOpenProfilesTab,
+                                onOpenExtensions = onOpenExtensions,
                                 onOpenSettingsTab = onOpenSettings,
                                 onCreateTempAccount = onCreateTempAccount,
                                 onOpenTempAccountPanel = { onShowTempAccountPanel(true) },

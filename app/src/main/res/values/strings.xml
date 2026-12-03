@@ -502,4 +502,37 @@
     <string name="profiles_connection_isp_label">Провайдер</string>
     <string name="profiles_connection_tz_match">Часовой пояс совпадает с профилем</string>
     <string name="profiles_connection_tz_mismatch">Часовой пояс профиля (%1$s) отличается от IP (%2$s)</string>
+
+    <!-- Browser Extensions (.xpi), Toolbar Opacity & 5 Collapsible Settings Categories -->
+    <string name="browser_menu_extensions">Расширения</string>
+    <string name="settings_toolbar_opacity_title">Прозрачность панелей браузера</string>
+    <string name="settings_toolbar_opacity_desc">Настройка прозрачности адресной строки и нижней панели (0% — полностью прозрачные поверх обоев и сайтов)</string>
+    <string name="settings_toolbar_opacity_value">%1$d%%</string>
+    <string name="settings_autoplay_title">Блокировать автовоспроизведение</string>
+    <string name="settings_autoplay_desc">Запрещает сайтам автоматически запускать видео и звук без нажатия</string>
+    <string name="settings_geolocation_title">Блокировать GPS и геолокацию</string>
+    <string name="settings_geolocation_desc">Отклоняет запросы сайтов к navigator.geolocation и скрывает ваши реальные координаты</string>
+
+    <string name="settings_cat_appearance_title">Внешний вид и панели</string>
+    <string name="settings_cat_appearance_desc">Тема, акценты, обои, прозрачность, виджеты и кнопки</string>
+    <string name="settings_cat_browser_title">Браузер и навигация</string>
+    <string name="settings_cat_browser_desc">Поиск, версия для ПК, ссылки, автовоспроизведение, шрифт</string>
+    <string name="settings_cat_privacy_title">Приватность и антидетект</string>
+    <string name="settings_cat_privacy_desc">PIN/биометрия, WebRTC, GPS, тест отпечатка, бэкап</string>
+    <string name="settings_cat_extensions_title">Расширения (.xpi)</string>
+    <string name="settings_cat_extensions_desc">uBlock Origin, установка .xpi из файла и управление</string>
+    <string name="settings_cat_ai_title">ИИ-помощник</string>
+    <string name="settings_cat_ai_desc">Провайдеры, бесплатный режим, API-ключи и модели</string>
+
+    <string name="settings_ext_intro">Устанавливайте дополнения Firefox (.xpi) напрямую в движок Mozilla GeckoView. Установленные расширения работают и в обычных, и в приватных вкладках.</string>
+    <string name="settings_ext_install_ublock">Установить uBlock Origin</string>
+    <string name="settings_ext_installing">Устанавливаем расширение…</string>
+    <string name="settings_ext_install_from_file">Установить .xpi из файла</string>
+    <string name="settings_ext_installed_header">Установленные расширения</string>
+    <string name="settings_ext_refresh_cd">Обновить список расширений</string>
+    <string name="settings_ext_empty">Пока нет установленных расширений. Установите uBlock Origin в одно нажатие или выберите локальный файл .xpi.</string>
+    <string name="settings_ext_delete_cd">Удалить расширение</string>
+    <string name="settings_ext_status_enabled">Активно</string>
+    <string name="settings_ext_status_disabled">Отключено</string>
+    <string name="settings_ext_count_badge">%1$d уст.</string>
 </resources>
