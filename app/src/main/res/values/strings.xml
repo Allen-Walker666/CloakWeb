@@ -535,4 +535,16 @@
     <string name="settings_ext_status_enabled">Активно</string>
     <string name="settings_ext_status_disabled">Отключено</string>
     <string name="settings_ext_count_badge">%1$d уст.</string>
+    <string name="settings_ext_recommended_header">Рекомендуемые расширения</string>
+    <string name="settings_ext_install_btn">Установить</string>
+    <string name="settings_ext_installed_badge">Установлено</string>
+    <string name="settings_ext_open_amo">Открыть каталог Firefox Add-ons</string>
+    <string name="settings_ext_install_by_url">Установить по ссылке (URL)</string>
+    <string name="settings_ext_url_dialog_title">Установка расширения по ссылке</string>
+    <string name="settings_ext_url_dialog_desc">Вставьте ссылку на страницу расширения Mozilla Add-ons (addons.mozilla.org/.../addon/...) или прямую ссылку на .xpi файл.</string>
+    <string name="settings_ext_url_dialog_label">Ссылка (URL)</string>
+    <string name="settings_ext_url_dialog_placeholder">https://addons.mozilla.org/ru/firefox/addon/…</string>
+    <string name="settings_ext_url_dialog_invalid">Введите корректную ссылку на addons.mozilla.org или .xpi файл</string>
+    <string name="settings_ext_options_cd">Настройки расширения</string>
+    <string name="settings_ext_no_options_page">У этого расширения нет страницы настроек</string>
 </resources>

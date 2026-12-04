@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -31,10 +32,13 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,14 +48,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.DeviceProfile
+import com.example.data.GeckoExtensionManager
 import com.example.data.InstalledExtensionItem
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.viewmodel.MaskingLayerType
@@ -213,14 +224,22 @@ internal fun ExtensionsCategoryContent(
     extensions: List<InstalledExtensionItem>,
     isLoading: Boolean,
     isInstalling: Boolean,
+    installingUrl: String?,
     busyExtensionId: String?,
     errorMessage: String?,
-    onInstallUBlockOrigin: () -> Unit,
+    onInstallFromUrl: (String) -> Unit,
+    onOpenFirefoxAddonsCatalog: () -> Unit,
     onPickXpiFile: () -> Unit,
     onRefresh: () -> Unit,
+    onOpenExtensionOptions: (InstalledExtensionItem) -> Unit,
     onToggleEnabled: (String, Boolean) -> Unit,
     onUninstall: (String) -> Unit
 ) {
+    var showUrlInstallDialog by remember { mutableStateOf(false) }
+    var urlInput by remember { mutableStateOf("") }
+    var urlInputError by remember { mutableStateOf<String?>(null) }
+    val invalidUrlMsg = stringResource(R.string.settings_ext_url_dialog_invalid)
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -231,34 +250,152 @@ internal fun ExtensionsCategoryContent(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
+        // Compact Recommended Extensions catalog
+        Text(
+            text = stringResource(R.string.settings_ext_recommended_header),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                GeckoExtensionManager.RECOMMENDED_EXTENSIONS.forEachIndexed { index, preset ->
+                    val isThisInstalling = isInstalling && installingUrl == preset.downloadUrl
+                    val isAlreadyInstalled = extensions.any { ext ->
+                        ext.name.equals(preset.name, ignoreCase = true) ||
+                            ext.name.contains(preset.name, ignoreCase = true) ||
+                            ext.id.contains(preset.slug.substringBefore('-'), ignoreCase = true)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = preset.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (isAlreadyInstalled) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.settings_ext_installed_badge),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = preset.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        FilledTonalButton(
+                            onClick = { onInstallFromUrl(preset.downloadUrl) },
+                            enabled = !isInstalling,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(38.dp)
+                                .testTag("settings_ext_install_${preset.slug}")
+                        ) {
+                            if (isThisInstalling) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = stringResource(R.string.settings_ext_install_btn),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    }
+
+                    if (index < GeckoExtensionManager.RECOMMENDED_EXTENSIONS.lastIndex) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Open Firefox Add-ons catalog in new tab
         Button(
-            onClick = onInstallUBlockOrigin,
+            onClick = onOpenFirefoxAddonsCatalog,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("settings_ext_open_amo_button")
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(stringResource(R.string.settings_ext_open_amo))
+        }
+
+        // Install by URL dialog trigger
+        FilledTonalButton(
+            onClick = {
+                urlInput = ""
+                urlInputError = null
+                showUrlInstallDialog = true
+            },
             enabled = !isInstalling,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
-                .testTag("settings_ext_install_ublock_button")
+                .testTag("settings_ext_install_url_button")
         ) {
-            if (isInstalling) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.settings_ext_installing))
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.Download,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.settings_ext_install_ublock))
-            }
+            Icon(
+                imageVector = Icons.Rounded.Link,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(stringResource(R.string.settings_ext_install_by_url))
         }
 
-        FilledTonalButton(
+        // Install local .xpi from file
+        OutlinedButton(
             onClick = onPickXpiFile,
             enabled = !isInstalling,
             modifier = Modifier
@@ -273,6 +410,32 @@ internal fun ExtensionsCategoryContent(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(stringResource(R.string.settings_ext_install_from_file))
+        }
+
+        if (isInstalling && installingUrl != null && GeckoExtensionManager.RECOMMENDED_EXTENSIONS.none { it.downloadUrl == installingUrl }) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_ext_installing),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
         }
 
         if (!errorMessage.isNullOrBlank()) {
@@ -353,6 +516,7 @@ internal fun ExtensionsCategoryContent(
         } else {
             extensions.forEach { ext ->
                 val isBusy = busyExtensionId == ext.id
+                val hasOptions = !ext.optionsPageUrl.isNullOrBlank()
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -373,7 +537,7 @@ internal fun ExtensionsCategoryContent(
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Column(
                             modifier = Modifier.weight(1f),
@@ -437,6 +601,22 @@ internal fun ExtensionsCategoryContent(
                                 strokeWidth = 2.dp
                             )
                         } else {
+                            IconButton(
+                                onClick = { onOpenExtensionOptions(ext) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_ext_options_${ext.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = stringResource(R.string.settings_ext_options_cd),
+                                    tint = if (hasOptions) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                    }
+                                )
+                            }
                             Switch(
                                 checked = ext.enabled,
                                 onCheckedChange = { onToggleEnabled(ext.id, it) },
@@ -463,6 +643,64 @@ internal fun ExtensionsCategoryContent(
                 }
             }
         }
+    }
+
+    if (showUrlInstallDialog) {
+        AlertDialog(
+            onDismissRequest = { showUrlInstallDialog = false },
+            title = { Text(stringResource(R.string.settings_ext_url_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_ext_url_dialog_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = {
+                            urlInput = it
+                            urlInputError = null
+                        },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.settings_ext_url_dialog_label)) },
+                        placeholder = { Text(stringResource(R.string.settings_ext_url_dialog_placeholder)) },
+                        isError = urlInputError != null,
+                        supportingText = urlInputError?.let { msg -> { Text(msg) } },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_ext_url_dialog_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val resolved = GeckoExtensionManager.resolveXpiDownloadUrl(urlInput)
+                        if (resolved == null) {
+                            urlInputError = invalidUrlMsg
+                        } else {
+                            showUrlInstallDialog = false
+                            onInstallFromUrl(resolved)
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_ext_url_dialog_confirm")
+                ) {
+                    Text(stringResource(R.string.settings_ext_install_btn))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showUrlInstallDialog = false },
+                    modifier = Modifier.testTag("settings_ext_url_dialog_cancel")
+                ) {
+                    Text(stringResource(R.string.dialog_close))
+                }
+            }
+        )
     }
 }
 

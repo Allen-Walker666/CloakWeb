@@ -75,6 +75,7 @@ import com.example.data.BrowserSettings
 import com.example.data.DeepMaskingScriptBuilder
 import com.example.data.DeviceProfile
 import com.example.data.GeckoEngineManager
+import com.example.data.GeckoExtensionManager
 import com.example.data.GeminiApiClient
 import com.example.data.GeminiResult
 import com.example.data.PageTranslatorEngine
@@ -126,7 +127,11 @@ private fun isHttpOrHttps(url: String?): Boolean {
 }
 
 private fun isInternalNonHttpScheme(scheme: String): Boolean =
-    scheme == "about" || scheme == "data" || scheme == "blob" || scheme == "javascript"
+    scheme == "about" ||
+        scheme == "data" ||
+        scheme == "blob" ||
+        scheme == "javascript" ||
+        scheme == "moz-extension"
 
 @Composable
 fun BrowserScreen(
@@ -149,6 +154,7 @@ fun BrowserScreen(
     onOpenProfilesTab: () -> Unit,
     onOpenExtensions: () -> Unit = {},
     onOpenSettings: () -> Unit,
+    onInstallXpiUrl: (String) -> Unit = {},
     onLockApp: () -> Unit,
     onFullscreenChanged: (Boolean) -> Unit,
     onTabNavigationUpdate: (String, String?, String?, Boolean, Int, Boolean, Boolean) -> Unit,
@@ -235,6 +241,7 @@ fun BrowserScreen(
     val currentNewTabCallback by rememberUpdatedState(onOpenNewTabWithUrl)
     val currentBlockedCallback by rememberUpdatedState(onBlockedUrl)
     val currentShowMessageCallback by rememberUpdatedState(onShowMessage)
+    val currentInstallXpiCallback by rememberUpdatedState(onInstallXpiUrl)
     val currentFullscreenCallback by rememberUpdatedState(onFullscreenChanged)
     val currentExternalLaunchCallback by rememberUpdatedState(onExternalActivityLaunch)
 
@@ -558,6 +565,10 @@ fun BrowserScreen(
         }
 
         if (scheme == "http" || scheme == "https") {
+            if (GeckoExtensionManager.isXpiDownloadUrl(rawUri)) {
+                currentInstallXpiCallback(rawUri)
+                return GeckoResult.fromValue(AllowOrDeny.DENY)
+            }
             if (parsedUri?.host.equals("cloakweb.local", ignoreCase = true)) {
                 currentProfile?.let { profile ->
                     val html = DeepMaskingScriptBuilder.buildSelfCheckHtml(
@@ -1017,6 +1028,10 @@ fun BrowserScreen(
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val url = response.uri
                 val contentType = response.headers["Content-Type"] ?: response.headers["content-type"]
+                if (GeckoExtensionManager.isXpiDownloadUrl(url, contentType)) {
+                    currentInstallXpiCallback(url)
+                    return
+                }
                 val contentDisposition = response.headers["Content-Disposition"]
                     ?: response.headers["content-disposition"]
                 val headerCookie = response.headers["Cookie"] ?: response.headers["cookie"]
@@ -1255,8 +1270,9 @@ fun BrowserScreen(
 
         if (needsLoad && activeTab.url.isNotBlank()) {
             val targetUrl = if ((settingsChanged || containerChanged) && !activeTab.isSelfTest) {
-                holder.currentUrl.takeIf { isHttpOrHttps(it) || it.startsWith("about:") }
-                    ?: activeTab.url
+                holder.currentUrl.takeIf {
+                    isHttpOrHttps(it) || it.startsWith("about:") || it.startsWith("moz-extension:")
+                } ?: activeTab.url
             } else {
                 activeTab.url
             }

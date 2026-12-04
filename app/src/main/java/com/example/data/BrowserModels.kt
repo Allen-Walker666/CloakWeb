@@ -328,7 +328,15 @@ data class InstalledExtensionItem(
     val name: String,
     val version: String,
     val description: String = "",
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    val optionsPageUrl: String? = null
+)
+
+data class RecommendedExtensionPreset(
+    val slug: String,
+    val name: String,
+    val description: String,
+    val downloadUrl: String
 )
 
 data class BrowserTab(

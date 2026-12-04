@@ -5,13 +5,16 @@ import android.net.Uri
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebExtensionController
 import java.io.File
 import java.util.Collections
 import java.util.UUID
@@ -142,6 +145,7 @@ object GeckoEngineManager {
         }
 
         val created = GeckoRuntime.create(appContext, runtimeSettingsBuilder.build())
+        registerExtensionDelegates(created)
         activityDelegate?.let { delegate ->
             runCatching { created.activityDelegate = delegate }
         }
@@ -149,6 +153,58 @@ object GeckoEngineManager {
         lastConfigSignature = buildRuntimeSignature(settings, activeProfile)
         installBuiltInTextExtractor(created)
         return created
+    }
+
+    private fun registerExtensionDelegates(rt: GeckoRuntime) {
+        val controller = rt.webExtensionController
+        controller.promptDelegate = object : WebExtensionController.PromptDelegate {
+            override fun onInstallPromptRequest(
+                extension: WebExtension,
+                permissions: Array<out String>,
+                origins: Array<out String>,
+                dataCollectionPermissions: Array<out String>
+            ): GeckoResult<WebExtension.PermissionPromptResponse> {
+                return GeckoResult.fromValue(
+                    WebExtension.PermissionPromptResponse(true, true, true)
+                )
+            }
+
+            override fun onUpdatePrompt(
+                extension: WebExtension,
+                permissions: Array<out String>,
+                origins: Array<out String>,
+                dataCollectionPermissions: Array<out String>
+            ): GeckoResult<AllowOrDeny> {
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+
+            override fun onOptionalPrompt(
+                extension: WebExtension,
+                permissions: Array<out String>,
+                origins: Array<out String>,
+                dataCollectionPermissions: Array<out String>
+            ): GeckoResult<AllowOrDeny> {
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+        }
+        controller.setAddonManagerDelegate(
+            object : WebExtensionController.AddonManagerDelegate {
+                override fun onInstalling(extension: WebExtension) = Unit
+                override fun onInstalled(extension: WebExtension) = Unit
+                override fun onInstallationFailed(
+                    extension: WebExtension?,
+                    installException: WebExtension.InstallException
+                ) = Unit
+                override fun onEnabling(extension: WebExtension) = Unit
+                override fun onEnabled(extension: WebExtension) = Unit
+                override fun onDisabling(extension: WebExtension) = Unit
+                override fun onDisabled(extension: WebExtension) = Unit
+                override fun onUninstalling(extension: WebExtension) = Unit
+                override fun onUninstalled(extension: WebExtension) = Unit
+                override fun onOptionalPermissionsChanged(extension: WebExtension) = Unit
+                override fun onReady(extension: WebExtension) = Unit
+            }
+        )
     }
 
     private fun installBuiltInTextExtractor(rt: GeckoRuntime) {

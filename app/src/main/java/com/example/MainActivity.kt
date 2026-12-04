@@ -70,6 +70,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.CrashReporter
 import com.example.data.GeckoEngineManager
+import com.example.data.GeckoExtensionManager
 import com.example.ui.screens.AppLockScreen
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.HistorySheet
@@ -635,6 +636,9 @@ private fun CloakWebApp(
                         settingsInitialCategory = SettingsCategory.APPEARANCE
                         navController.navigateTopLevel(ROUTE_SETTINGS)
                     },
+                    onInstallXpiUrl = { xpiUrl ->
+                        viewModel.installExtensionFromUrl(xpiUrl, showToast = true)
+                    },
                     onLockApp = viewModel::lockAppIfEnabled,
                     onFullscreenChanged = { isFullscreenVideo = it },
                     onTabNavigationUpdate = viewModel::onTabNavigationUpdate,
@@ -709,6 +713,7 @@ private fun CloakWebApp(
                     installedExtensions = state.installedExtensions,
                     isLoadingExtensions = state.isLoadingExtensions,
                     isInstallingExtension = state.isInstallingExtension,
+                    installingExtensionUrl = state.installingExtensionUrl,
                     extensionActionId = state.extensionActionId,
                     extensionError = state.extensionError,
                     initialExpandedCategory = settingsInitialCategory,
@@ -765,7 +770,30 @@ private fun CloakWebApp(
                         navController.navigateTopLevel(ROUTE_BROWSER)
                     },
                     onRefreshExtensions = viewModel::refreshInstalledExtensions,
-                    onInstallUBlockOrigin = viewModel::installUBlockOrigin,
+                    onInstallExtensionFromUrl = { url ->
+                        viewModel.installExtensionFromUrl(url, showToast = true)
+                    },
+                    onOpenFirefoxAddonsCatalog = {
+                        viewModel.createNewTab(
+                            initialUrl = GeckoExtensionManager.FIREFOX_ADDONS_CATALOG_URL,
+                            isIncognito = false
+                        )
+                        navController.navigateTopLevel(ROUTE_BROWSER)
+                    },
+                    onOpenExtensionOptions = { ext ->
+                        val optionsUrl = ext.optionsPageUrl
+                        if (!optionsUrl.isNullOrBlank()) {
+                            viewModel.createNewTab(
+                                initialUrl = optionsUrl,
+                                isIncognito = false
+                            )
+                            navController.navigateTopLevel(ROUTE_BROWSER)
+                        } else {
+                            viewModel.showMessage(
+                                context.getString(R.string.settings_ext_no_options_page)
+                            )
+                        }
+                    },
                     onPickXpiFile = {
                         val activity = context as? MainActivity
                         if (activity != null) {

@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import android.app.Application
 import android.net.Uri
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AiModelOption
@@ -92,6 +93,7 @@ data class CloakUiState(
     val installedExtensions: List<InstalledExtensionItem> = emptyList(),
     val isLoadingExtensions: Boolean = false,
     val isInstallingExtension: Boolean = false,
+    val installingExtensionUrl: String? = null,
     val extensionActionId: String? = null,
     val extensionError: String? = null,
     val snackbarMessage: String? = null
@@ -1547,39 +1549,65 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun installUBlockOrigin() {
-        if (_uiState.value.isInstallingExtension) return
-        _uiState.update { it.copy(isInstallingExtension = true, extensionError = null) }
+    fun installExtensionFromUrl(rawUrl: String, showToast: Boolean = false) {
+        val cleanUrl = rawUrl.trim()
+        if (cleanUrl.isEmpty() || _uiState.value.isInstallingExtension) return
+        val appContext = getApplication<Application>()
+        _uiState.update {
+            it.copy(
+                isInstallingExtension = true,
+                installingExtensionUrl = cleanUrl,
+                extensionError = null
+            )
+        }
+        if (showToast) {
+            Toast.makeText(
+                appContext,
+                "Загружаем и устанавливаем расширение…",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
         viewModelScope.launch {
             val snapshot = _uiState.value
-            val result = GeckoExtensionManager.installUBlockOrigin(
-                context = getApplication(),
+            val result = GeckoExtensionManager.installFromUrl(
+                context = appContext,
+                rawUrl = cleanUrl,
                 settings = snapshot.settings,
                 activeProfile = snapshot.activeProfile
             )
             result.onSuccess { installed ->
                 val list = GeckoExtensionManager.listExtensions(
-                    context = getApplication(),
+                    context = appContext,
                     settings = _uiState.value.settings,
                     activeProfile = _uiState.value.activeProfile
-                ).getOrElse { current ->
+                ).getOrElse {
                     (_uiState.value.installedExtensions.filterNot { it.id == installed.id } + installed)
                         .sortedBy { it.name.lowercase() }
+                }
+                val successMsg = "Расширение установлено: ${installed.name} v${installed.version}"
+                if (showToast) {
+                    Toast.makeText(appContext, successMsg, Toast.LENGTH_LONG).show()
                 }
                 _uiState.update {
                     it.copy(
                         installedExtensions = list,
                         isInstallingExtension = false,
+                        installingExtensionUrl = null,
                         extensionError = null,
-                        snackbarMessage = "Установлено расширение: ${installed.name} v${installed.version}"
+                        snackbarMessage = successMsg
                     )
                 }
             }.onFailure { err ->
+                val errorMsg = err.message ?: "Не удалось установить расширение"
+                if (showToast) {
+                    Toast.makeText(appContext, errorMsg, Toast.LENGTH_LONG).show()
+                }
                 _uiState.update {
                     it.copy(
                         isInstallingExtension = false,
-                        extensionError = err.message ?: "Ошибка установки uBlock Origin",
-                        snackbarMessage = err.message ?: "Не удалось установить uBlock Origin"
+                        installingExtensionUrl = null,
+                        extensionError = errorMsg,
+                        snackbarMessage = errorMsg
                     )
                 }
             }

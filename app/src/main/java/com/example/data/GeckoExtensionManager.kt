@@ -22,14 +22,59 @@ import kotlin.coroutines.resumeWithException
  * Manages Mozilla GeckoView WebExtensions (.xpi) via [GeckoRuntime.webExtensionController].
  *
  * Supports:
- * - Downloading and installing uBlock Origin directly from addons.mozilla.org
+ * - Curated catalog of recommended Firefox extensions
+ * - Installing from direct `.xpi` URLs or `addons.mozilla.org/.../addon/<slug>/` page links
+ * - Automatic interception of `.xpi` downloads during browsing
  * - Installing local `.xpi` files copied from SAF `content://` URIs into app cache
- * - Listing, enabling/disabling, and uninstalling user-installed extensions
+ * - Listing, enabling/disabling, opening options pages, and uninstalling extensions
  */
 object GeckoExtensionManager {
 
-    const val UBLOCK_ORIGIN_XPI_URL =
-        "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
+    const val FIREFOX_ADDONS_CATALOG_URL = "https://addons.mozilla.org/ru/firefox/"
+
+    val RECOMMENDED_EXTENSIONS: List<RecommendedExtensionPreset> = listOf(
+        RecommendedExtensionPreset(
+            slug = "ublock-origin",
+            name = "uBlock Origin",
+            description = "Блокировщик рекламы и трекеров",
+            downloadUrl = "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
+        ),
+        RecommendedExtensionPreset(
+            slug = "clearurls",
+            name = "ClearURLs",
+            description = "Удаление следящих меток из ссылок",
+            downloadUrl = "https://addons.mozilla.org/firefox/downloads/latest/clearurls/latest.xpi"
+        ),
+        RecommendedExtensionPreset(
+            slug = "darkreader",
+            name = "Dark Reader",
+            description = "Тёмная тема для любых сайтов",
+            downloadUrl = "https://addons.mozilla.org/firefox/downloads/latest/darkreader/latest.xpi"
+        ),
+        RecommendedExtensionPreset(
+            slug = "privacy-badger17",
+            name = "Privacy Badger",
+            description = "Защита от скрытых трекеров",
+            downloadUrl = "https://addons.mozilla.org/firefox/downloads/latest/privacy-badger17/latest.xpi"
+        ),
+        RecommendedExtensionPreset(
+            slug = "tampermonkey",
+            name = "Tampermonkey",
+            description = "Менеджер пользовательских скриптов",
+            downloadUrl = "https://addons.mozilla.org/firefox/downloads/latest/tampermonkey/latest.xpi"
+        ),
+        RecommendedExtensionPreset(
+            slug = "sponsorblock",
+            name = "SponsorBlock",
+            description = "Пропуск рекламных вставок на YouTube",
+            downloadUrl = "https://addons.mozilla.org/firefox/downloads/latest/sponsorblock/latest.xpi"
+        )
+    )
+
+    private val AMO_ADDON_SLUG_REGEX = Regex(
+        pattern = "/addon/([A-Za-z0-9._-]+)",
+        option = RegexOption.IGNORE_CASE
+    )
 
     private const val MAX_XPI_BYTES = 50L * 1024L * 1024L // 50 MB safety cap
     private const val DOWNLOAD_TIMEOUT_MS = 25_000
@@ -38,9 +83,74 @@ object GeckoExtensionManager {
     @Volatile
     private var promptDelegateAttachedTo: GeckoRuntime? = null
 
+    /**
+     * Returns true if [rawUrl] is a direct `.xpi` package URL (including Mozilla Add-ons download links).
+     */
+    fun isXpiDownloadUrl(rawUrl: String?, mimeType: String? = null): Boolean {
+        if (mimeType?.contains("application/x-xpinstall", ignoreCase = true) == true) {
+            return true
+        }
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        val pathLower = uri.path?.lowercase().orEmpty()
+        if (pathLower.endsWith(".xpi")) return true
+        val lowerFull = trimmed.lowercase()
+        return lowerFull.contains("addons.mozilla.org/firefox/downloads/file/") &&
+            lowerFull.contains(".xpi")
+    }
+
+    /**
+     * Resolves a user-entered URL into a direct `.xpi` download URL.
+     *
+     * - Mozilla Add-ons listing pages (`addons.mozilla.org/.../addon/<slug>/`) are converted to
+     *   `https://addons.mozilla.org/firefox/downloads/latest/<slug>/latest.xpi`.
+     * - Direct `.xpi` URLs (http/https) are returned as-is.
+     * - Returns null if the input is invalid or unsupported.
+     */
+    fun resolveXpiDownloadUrl(rawInput: String): String? {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return null
+        val normalized = if (
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("http://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        val uri = runCatching { Uri.parse(normalized) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = uri.host?.lowercase().orEmpty()
+        if (host.isBlank()) return null
+
+        val path = uri.path.orEmpty()
+        if (host.contains("addons.mozilla.org")) {
+            val slugMatch = AMO_ADDON_SLUG_REGEX.find(path)
+            if (slugMatch != null) {
+                val slug = slugMatch.groupValues[1].trim('/')
+                if (slug.isNotEmpty()) {
+                    return "https://addons.mozilla.org/firefox/downloads/latest/$slug/latest.xpi"
+                }
+            }
+        }
+
+        if (isXpiDownloadUrl(normalized)) {
+            return normalized
+        }
+        return null
+    }
+
     private fun ensurePromptDelegate(runtime: GeckoRuntime) {
         if (promptDelegateAttachedTo === runtime) return
-        runtime.webExtensionController.setPromptDelegate(
+        if (runtime.webExtensionController.promptDelegate != null) {
+            promptDelegateAttachedTo = runtime
+            return
+        }
+        runtime.webExtensionController.promptDelegate =
             object : WebExtensionController.PromptDelegate {
                 override fun onInstallPromptRequest(
                     extension: WebExtension,
@@ -49,7 +159,7 @@ object GeckoExtensionManager {
                     dataCollectionPermissions: Array<out String>
                 ): GeckoResult<WebExtension.PermissionPromptResponse> {
                     return GeckoResult.fromValue(
-                        WebExtension.PermissionPromptResponse(true, true, false)
+                        WebExtension.PermissionPromptResponse(true, true, true)
                     )
                 }
 
@@ -71,7 +181,6 @@ object GeckoExtensionManager {
                     return GeckoResult.fromValue(AllowOrDeny.ALLOW)
                 }
             }
-        )
         promptDelegateAttachedTo = runtime
     }
 
@@ -102,12 +211,14 @@ object GeckoExtensionManager {
         val displayName = meta.name.takeIf { !it.isNullOrBlank() } ?: this.id
         val ver = meta.version.takeIf { !it.isNullOrBlank() } ?: "1.0"
         val desc = meta.description.orEmpty().trim()
+        val optionsUrl = meta.optionsPageUrl?.trim()?.takeIf { it.isNotBlank() }
         return InstalledExtensionItem(
             id = this.id,
             name = displayName,
             version = ver,
             description = desc,
-            enabled = meta.enabled
+            enabled = meta.enabled,
+            optionsPageUrl = optionsUrl
         )
     }
 
@@ -136,14 +247,22 @@ object GeckoExtensionManager {
         }
     }
 
-    suspend fun installUBlockOrigin(
+    suspend fun installFromUrl(
         context: Context,
+        rawUrl: String,
         settings: BrowserSettings,
         activeProfile: DeviceProfile?
     ): Result<InstalledExtensionItem> = runCatching {
+        val resolvedUrl = resolveXpiDownloadUrl(rawUrl)
+            ?: throw IllegalArgumentException(
+                "Укажите прямую ссылку на .xpi или страницу расширения на addons.mozilla.org"
+            )
         val downloadedFile = withContext(Dispatchers.IO) {
-            val outFile = File(extensionsCacheDir(context), "ublock-origin-latest.xpi")
-            downloadXpiFile(UBLOCK_ORIGIN_XPI_URL, outFile)
+            val outFile = File(
+                extensionsCacheDir(context),
+                "dl_ext_${System.currentTimeMillis()}.xpi"
+            )
+            downloadXpiFile(resolvedUrl, outFile)
             outFile
         }
         try {
@@ -192,7 +311,6 @@ object GeckoExtensionManager {
                     .install(fileUri, WebExtensionController.INSTALLATION_METHOD_FROM_FILE)
                     .awaitResult()
                     ?: throw IllegalStateException("GeckoView не вернул установленное расширение")
-                // Best effort: allow in incognito/private tabs too
                 runCatching {
                     rt.webExtensionController
                         .setAllowedInPrivateBrowsing(installed, true)
@@ -286,7 +404,7 @@ object GeckoExtensionManager {
                     continue
                 }
                 if (code !in 200..299) {
-                    throw IOException("Сервер addons.mozilla.org вернул HTTP $code")
+                    throw IOException("Сервер вернул HTTP $code при загрузке .xpi")
                 }
                 val contentLength = conn.contentLengthLong
                 if (contentLength > MAX_XPI_BYTES) {
@@ -300,7 +418,7 @@ object GeckoExtensionManager {
                 conn.disconnect()
             }
         }
-        throw IOException("Слишком много перенаправлений при загрузке uBlock Origin")
+        throw IOException("Слишком много перенаправлений при загрузке .xpi")
     }
 
     private fun copyContentUriToXpiFile(context: Context, sourceUri: Uri, destFile: File) {
@@ -330,7 +448,7 @@ object GeckoExtensionManager {
                     if (headerCount == 2) {
                         firstTwoChecked = true
                         if (header[0] != 'P'.code.toByte() || header[1] != 'K'.code.toByte()) {
-                            throw IOException("Выбранный файл не является корректным архивом .xpi")
+                            throw IOException("Файл не является корректным архивом .xpi")
                         }
                     }
                 }
