@@ -1126,12 +1126,12 @@ internal fun PrivacyCategoryContent(
                             onRunSelfTest = onRunSelfTest,
                             onCopyJs = {
                                 val script = DeepMaskingScriptBuilder.buildPrettyScript(activeProfile)
-                                copyToClipboard(context, "applyDeepMasking.js", script)
+                                copySettingsTextToClipboard(context, "applyDeepMasking.js", script)
                                 onShowMessage(copiedJsMsg)
                             },
                             onCopyJson = {
                                 val json = activeProfile.toMaskingJson().toString(2)
-                                copyToClipboard(context, "deviceProfile.json", json)
+                                copySettingsTextToClipboard(context, "deviceProfile.json", json)
                                 onShowMessage(copiedJsonMsg)
                             }
                         )

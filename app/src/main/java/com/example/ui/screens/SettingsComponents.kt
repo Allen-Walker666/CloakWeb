@@ -908,7 +908,7 @@ internal fun SettingToggleCard(
     }
 }
 
-internal fun copyToClipboard(context: Context, label: String, text: String) {
+internal fun copySettingsTextToClipboard(context: Context, label: String, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
 }
