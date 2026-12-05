@@ -1,3 +1,6 @@
+## v1.35 (2026-12-05)
+- feat: improve app update flow and UI
+
 ## v1.34 (2026-12-05)
 - refactor: overhaul page translation architecture
 
