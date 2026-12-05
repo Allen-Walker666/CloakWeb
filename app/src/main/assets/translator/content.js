@@ -8,11 +8,12 @@
 
   let port = null;
   let isTranslating = false;
+  let isShowingOriginal = false;
   let isConnecting = false;
   let nodeIdCounter = 0;
 
   // Registry for original texts, nodes, and translated results
-  // Map: id -> { id, type: 'text'|'attr', node/element, attrName, orig, translated }
+  // Map: id -> { id, type: 'text'|'attr', node/element, attrName, orig, translated, lastAppliedValue }
   const nodeMap = new Map();
   const textNodeIds = new WeakMap();
   const elementAttrIds = new WeakMap();
@@ -69,7 +70,8 @@
       type: "text",
       node: node,
       orig: orig,
-      translated: null
+      translated: null,
+      lastAppliedValue: null
     };
     nodeMap.set(id, entry);
     return { id: id, text: orig.trim() };
@@ -102,7 +104,8 @@
         element: el,
         attrName: attr,
         orig: val,
-        translated: null
+        translated: null,
+        lastAppliedValue: null
       };
       nodeMap.set(id, entry);
       itemsList.push({ id: id, text: trimmed });
@@ -160,11 +163,39 @@
       let hasAdditions = false;
       for (let i = 0; i < mutations.length; i++) {
         const mut = mutations[i];
-        if (mut.addedNodes && mut.addedNodes.length > 0) {
-          for (let j = 0; j < mut.addedNodes.length; j++) {
-            pendingAddedRoots.push(mut.addedNodes[j]);
+        if (mut.type === "childList") {
+          if (mut.addedNodes && mut.addedNodes.length > 0) {
+            for (let j = 0; j < mut.addedNodes.length; j++) {
+              pendingAddedRoots.push(mut.addedNodes[j]);
+            }
+            hasAdditions = true;
           }
-          hasAdditions = true;
+        } else if (mut.type === "characterData") {
+          const target = mut.target;
+          if (target && target.nodeType === Node.TEXT_NODE) {
+            const id = textNodeIds.get(target);
+            if (id !== undefined) {
+              const entry = nodeMap.get(id);
+              if (entry && entry.type === "text") {
+                if (entry.lastAppliedValue && target.nodeValue !== entry.lastAppliedValue) {
+                  if (target.nodeValue === entry.orig && entry.translated && !isShowingOriginal) {
+                    // SPA site reset the translated node back to its original text -> re-apply immediately!
+                    target.nodeValue = entry.lastAppliedValue;
+                  } else if (hasLetters(target.nodeValue.trim())) {
+                    // Site updated the text -> queue for translation
+                    entry.orig = target.nodeValue;
+                    entry.translated = null;
+                    entry.lastAppliedValue = null;
+                    pendingAddedRoots.push(target);
+                    hasAdditions = true;
+                  }
+                }
+              }
+            } else if (isTextNodeVisible(target)) {
+              pendingAddedRoots.push(target);
+              hasAdditions = true;
+            }
+          }
         }
       }
 
@@ -174,7 +205,7 @@
       }
     });
 
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
   }
 
   function stopObserver() {
@@ -241,6 +272,72 @@
     }
   }
 
+  // Periodic and event-triggered 800ms recheck for SPA sites that mutate DOM after clicks or navigation
+  let recheckTimer = null;
+  function scheduleRecheck() {
+    if (!isTranslating) return;
+    if (recheckTimer) clearTimeout(recheckTimer);
+    recheckTimer = setTimeout(function () {
+      if (isTranslating) {
+        recheckAndEnforceTranslations();
+      }
+    }, 800);
+  }
+
+  function recheckAndEnforceTranslations() {
+    if (!isTranslating) return;
+
+    // 1. Enforce previously applied translations on existing nodes
+    if (!isShowingOriginal) {
+      for (const entry of nodeMap.values()) {
+        try {
+          if (entry.type === "text" && entry.node && entry.node.isConnected && entry.lastAppliedValue) {
+            if (entry.node.nodeValue !== entry.lastAppliedValue && entry.node.nodeValue === entry.orig) {
+              entry.node.nodeValue = entry.lastAppliedValue;
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    // 2. Extract any newly appeared text nodes or attributes that SPA rendered after click/load
+    const newItems = [];
+    try {
+      const walker = document.createTreeWalker(
+        document.body,
+        NodeFilter.SHOW_TEXT,
+        {
+          acceptNode: function (node) {
+            return isTextNodeVisible(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+          }
+        }
+      );
+      let cur;
+      while ((cur = walker.nextNode())) {
+        if (!textNodeIds.has(cur)) {
+          const item = registerTextNode(cur);
+          if (item) newItems.push(item);
+        }
+      }
+    } catch (_) {}
+
+    try {
+      const elements = document.body.querySelectorAll("[placeholder], [title], [aria-label]");
+      for (let i = 0; i < elements.length; i++) {
+        registerAttributes(elements[i], newItems);
+      }
+    } catch (_) {}
+
+    if (newItems.length > 0 && port) {
+      port.postMessage({ action: "extracted", items: newItems, dynamic: true });
+    }
+  }
+
+  document.addEventListener("click", scheduleRecheck, true);
+  window.addEventListener("load", scheduleRecheck);
+  window.addEventListener("popstate", scheduleRecheck);
+  window.addEventListener("hashchange", scheduleRecheck);
+
   function applyTranslations(translations) {
     let count = 0;
     if (!translations || typeof translations !== "object") return 0;
@@ -260,11 +357,13 @@
           const orig = entry.orig || "";
           const lead = (orig.match(/^\s*/) || [""])[0];
           const trail = (orig.match(/\s*$/) || [""])[0];
-          entry.node.nodeValue = lead + translatedStr + trail;
+          entry.lastAppliedValue = lead + translatedStr + trail;
+          entry.node.nodeValue = entry.lastAppliedValue;
           count++;
         }
       } else if (entry.type === "attr") {
         if (entry.element && entry.element.isConnected) {
+          entry.lastAppliedValue = translatedStr;
           entry.element.setAttribute(entry.attrName, translatedStr);
           count++;
         }
@@ -275,11 +374,13 @@
 
   function restoreAll() {
     isTranslating = false;
+    isShowingOriginal = false;
     stopObserver();
 
     let count = 0;
     for (const entry of nodeMap.values()) {
       try {
+        entry.lastAppliedValue = null;
         if (entry.type === "text") {
           if (entry.node && entry.node.isConnected) {
             entry.node.nodeValue = entry.orig;
@@ -301,6 +402,7 @@
   }
 
   function showOriginalOnly() {
+    isShowingOriginal = true;
     for (const entry of nodeMap.values()) {
       try {
         if (entry.type === "text" && entry.node && entry.node.isConnected) {
@@ -317,14 +419,20 @@
   }
 
   function showTranslatedOnly() {
+    isShowingOriginal = false;
     for (const entry of nodeMap.values()) {
       try {
         if (!entry.translated) continue;
         if (entry.type === "text" && entry.node && entry.node.isConnected) {
-          const orig = entry.orig || "";
-          const lead = (orig.match(/^\s*/) || [""])[0];
-          const trail = (orig.match(/\s*$/) || [""])[0];
-          entry.node.nodeValue = lead + entry.translated + trail;
+          if (entry.lastAppliedValue) {
+            entry.node.nodeValue = entry.lastAppliedValue;
+          } else {
+            const orig = entry.orig || "";
+            const lead = (orig.match(/^\s*/) || [""])[0];
+            const trail = (orig.match(/\s*$/) || [""])[0];
+            entry.lastAppliedValue = lead + entry.translated + trail;
+            entry.node.nodeValue = entry.lastAppliedValue;
+          }
         } else if (entry.type === "attr" && entry.element && entry.element.isConnected) {
           entry.element.setAttribute(entry.attrName, entry.translated);
         }
@@ -338,6 +446,7 @@
 
     if (action === "extract") {
       isTranslating = true;
+      isShowingOriginal = false;
       const items = extractAll();
       startObserver();
       if (port) {
@@ -345,6 +454,7 @@
       }
     } else if (action === "apply") {
       isTranslating = true;
+      isShowingOriginal = false;
       startObserver();
       const count = applyTranslations(msg.translations);
       if (port) {

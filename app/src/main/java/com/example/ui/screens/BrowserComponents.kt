@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AlternateEmail
@@ -782,6 +783,19 @@ internal fun BrowserToolbar(
             }
 
             if (toolbarConfig.showTabs) {
+                IconButton(
+                    onClick = onNewTab,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("browser_toolbar_new_tab_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = stringResource(R.string.browser_menu_new_tab),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 IconButton(
                     onClick = onOpenTabs,
                     modifier = Modifier

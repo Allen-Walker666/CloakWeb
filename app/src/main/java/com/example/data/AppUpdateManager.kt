@@ -2,6 +2,9 @@ package com.example.data
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import kotlinx.coroutines.CancellationException
@@ -344,7 +347,49 @@ object AppUpdateManager {
         }
     }
 
+    private const val PREFS_NAME = "cloakweb_update_prefs"
+    private const val KEY_PENDING_INSTALL = "pending_install_after_permission"
+
+    fun getDownloadedUpdateApk(context: Context): File? {
+        val file = File(context.applicationContext.cacheDir, UPDATE_APK_FILE_NAME)
+        return if (file.exists() && file.length() > 1024L) file else null
+    }
+
+    fun isPendingInstall(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_PENDING_INSTALL, false)
+    }
+
+    fun setPendingInstall(context: Context, pending: Boolean) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_PENDING_INSTALL, pending).apply()
+    }
+
+    fun canRequestPackageInstalls(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    fun openUnknownAppSourcesSettings(context: Context) {
+        setPendingInstall(context, true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
     fun launchApkInstaller(context: Context, apkFile: File): Result<Unit> = runCatching {
+        if (!canRequestPackageInstalls(context)) {
+            openUnknownAppSourcesSettings(context)
+            return@runCatching
+        }
+        setPendingInstall(context, false)
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
@@ -355,5 +400,25 @@ object AppUpdateManager {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(installIntent)
+    }
+
+    /**
+     * Called on application resume (e.g. from MainActivity.onResume or Lifecycle.Event.ON_RESUME).
+     * If the user was redirected to Settings to grant install permission and has now granted it,
+     * immediately starts installing the downloaded CloakWeb-update.apk without re-downloading.
+     */
+    fun checkAndResumePendingInstall(context: Context): Boolean {
+        if (!isPendingInstall(context)) return false
+        if (canRequestPackageInstalls(context)) {
+            val apk = getDownloadedUpdateApk(context)
+            if (apk != null) {
+                setPendingInstall(context, false)
+                launchApkInstaller(context, apk)
+                return true
+            } else {
+                setPendingInstall(context, false)
+            }
+        }
+        return false
     }
 }

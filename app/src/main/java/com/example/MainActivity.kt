@@ -378,6 +378,11 @@ class MainActivity : FragmentActivity() {
         xpiCallback = null
         super.onDestroy()
     }
+
+    override fun onResume() {
+        super.onResume()
+        AppUpdateManager.checkAndResumePendingInstall(this)
+    }
 }
 
 private fun NavHostController.navigateTopLevel(route: String) {
@@ -423,6 +428,8 @@ private fun CloakWebRoot(
         onSecureFlagChanged(state.settings.hideInRecents)
     }
 
+    val context = LocalContext.current
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -436,6 +443,7 @@ private fun CloakWebRoot(
 
                 Lifecycle.Event.ON_RESUME -> {
                     suppressNextAutoLock.value = false
+                    AppUpdateManager.checkAndResumePendingInstall(context)
                 }
 
                 else -> Unit
@@ -447,7 +455,6 @@ private fun CloakWebRoot(
         }
     }
 
-    val context = LocalContext.current
     DisposableEffect(context) {
         val activity = context as? MainActivity
         activity?.onExternalActivityStarted = { suppressNextAutoLock.value = true }

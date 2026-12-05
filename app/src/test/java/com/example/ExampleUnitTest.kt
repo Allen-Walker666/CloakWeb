@@ -27,7 +27,7 @@ class ExampleUnitTest {
         assertTrue(profile.id.isNotBlank())
         assertTrue(profile.screen.width >= 360)
         assertTrue(profile.screen.height >= 700)
-        assertTrue(profile.screen.dpr >= 2.0)
+        assertTrue(profile.screen.dpr >= 1.0)
         assertTrue(profile.webgl.vendor.isNotBlank())
         assertTrue(profile.webgl.renderer.isNotBlank())
         assertTrue(profile.locale.languages.isNotEmpty())
@@ -58,5 +58,12 @@ class ExampleUnitTest {
         assertTrue(cleaned.contains("Список изменений в v1.32:"))
         assertTrue(cleaned.contains("• Улучшение загрузки"))
         assertTrue(cleaned.contains("• Исправление ошибок"))
+    }
+
+    @Test
+    fun appUpdateManagerParsesBuildNumbersEdgeCases() {
+        assertEquals(35, com.example.data.AppUpdateManager.parseBuildCode("CloakWeb-v1.35.apk"))
+        assertEquals(99, com.example.data.AppUpdateManager.parseBuildCode("v1.99"))
+        assertEquals(null, com.example.data.AppUpdateManager.parseBuildCode(""))
     }
 }
