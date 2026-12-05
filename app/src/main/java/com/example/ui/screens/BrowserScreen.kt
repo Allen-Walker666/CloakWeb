@@ -22,19 +22,35 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.surfaceColorAtElevation
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -121,6 +137,7 @@ private class TabGeckoHolder(
 private object BrowserSessionStore {
     val sessions = mutableStateMapOf<String, TabGeckoHolder>()
     val translatedTabs = mutableStateMapOf<String, Boolean>()
+    val tabShowingOriginal = mutableStateMapOf<String, Boolean>()
     var lastAppliedWipeNonce: Long = 0L
     var lastAppliedIncognitoCleanupNonce: Long = 0L
 }
@@ -238,7 +255,43 @@ fun BrowserScreen(
 
     // In-page DOM translation state persisted per tab across Settings navigation
     val translatedTabs = BrowserSessionStore.translatedTabs
+    val tabShowingOriginal = BrowserSessionStore.tabShowingOriginal
     var translatingTabId by remember { mutableStateOf<String?>(null) }
+
+    val translatePrefs = remember(context) {
+        context.getSharedPreferences("cloakweb_translate_prefs", Context.MODE_PRIVATE)
+    }
+    var autoTranslateDomains by remember {
+        mutableStateOf(translatePrefs.getStringSet("auto_translate_domains", emptySet())?.toSet() ?: emptySet())
+    }
+
+    fun isDomainAutoTranslated(url: String): Boolean {
+        val host = runCatching { Uri.parse(url).host?.lowercase() }.getOrNull() ?: return false
+        return autoTranslateDomains.contains(host)
+    }
+
+    fun toggleDomainAutoTranslate(url: String, enabled: Boolean) {
+        val host = runCatching { Uri.parse(url).host?.lowercase() }.getOrNull() ?: return
+        val updated = if (enabled) autoTranslateDomains + host else autoTranslateDomains - host
+        autoTranslateDomains = updated
+        translatePrefs.edit().putStringSet("auto_translate_domains", updated).apply()
+    }
+
+    DisposableEffect(Unit) {
+        GeckoEngineManager.onDynamicNodesExtracted = { session, dynamicSegments ->
+            coroutineScope.launch {
+                val transMap = PageTranslatorEngine.translateSegmentsFast(dynamicSegments)
+                if (transMap.isNotEmpty() && session.isOpen) {
+                    withContext(Dispatchers.Main) {
+                        GeckoEngineManager.applyTranslationsToSession(session, transMap)
+                    }
+                }
+            }
+        }
+        onDispose {
+            GeckoEngineManager.onDynamicNodesExtracted = null
+        }
+    }
 
     // Fullscreen video state reported by GeckoSession.ContentDelegate.onFullScreen
     var isFullscreenContent by remember { mutableStateOf(false) }
@@ -1239,8 +1292,10 @@ fun BrowserScreen(
             closeHolder(sessionPool.remove(staleId))
             crashedTabs.remove(staleId)
             translatedTabs.remove(staleId)
+            tabShowingOriginal.remove(staleId)
         }
     }
+
 
     // Notify when incognito tab is closed (Gecko native private browsing clears private state on session close)
     LaunchedEffect(state.incognitoCleanupNonce) {
@@ -1499,7 +1554,7 @@ fun BrowserScreen(
         }
     }
 
-    fun toggleTranslateToRussian() {
+    fun toggleTranslateToRussian(forcedEnable: Boolean? = null) {
         val tabId = activeTab.id
         val url = activeTab.url
         if (!isHttpOrHttps(url)) return
@@ -1507,19 +1562,24 @@ fun BrowserScreen(
 
         val holder = sessionPool[tabId]?.takeIf { !it.closed.get() } ?: return
 
+        val isCurrentlyTranslated = translatedTabs[tabId] == true
+        val shouldEnable = forcedEnable ?: !isCurrentlyTranslated
+
         // Turn OFF: restore original text nodes from in-page cache without reloading the page
-        if (translatedTabs[tabId] == true) {
+        if (!shouldEnable) {
             coroutineScope.launch {
                 GeckoEngineManager.restoreSessionOriginalText(holder.session)
                 translatedTabs[tabId] = false
+                tabShowingOriginal[tabId] = false
                 onShowMessage(translateRestoredMsg)
             }
             return
         }
 
-        // Turn ON: collect visible DOM Text nodes via TreeWalker, batch-translate via connected AI
-        // provider or free Google translate endpoint, and apply translations directly back into the same DOM text nodes
+        // Turn ON: collect visible DOM Text nodes and attributes, fast batch-translate via Google Translate,
+        // and apply translations directly back into DOM
         translatingTabId = tabId
+        tabShowingOriginal[tabId] = false
         onShowMessage(translateInProgressMsg)
         coroutineScope.launch {
             try {
@@ -1530,9 +1590,8 @@ fun BrowserScreen(
                 }
 
                 var totalApplied = 0
-                val result = PageTranslatorEngine.translateSegmentsToRussian(
+                val fullMap = PageTranslatorEngine.translateSegmentsFast(
                     segments = segments,
-                    settings = currentSettings,
                     onBatchReady = { batchMap ->
                         if (!holder.closed.get()) {
                             val applied = withContext(Dispatchers.Main) {
@@ -1543,8 +1602,7 @@ fun BrowserScreen(
                     }
                 )
 
-                if (result.isSuccess && (totalApplied > 0 || result.getOrNull()?.isNotEmpty() == true)) {
-                    val fullMap = result.getOrNull().orEmpty()
+                if (totalApplied > 0 || fullMap.isNotEmpty()) {
                     if (totalApplied == 0 && fullMap.isNotEmpty() && !holder.closed.get()) {
                         totalApplied = withContext(Dispatchers.Main) {
                             GeckoEngineManager.applyTranslationsToSession(holder.session, fullMap)
@@ -1552,6 +1610,7 @@ fun BrowserScreen(
                     }
                     if (totalApplied > 0) {
                         translatedTabs[tabId] = true
+                        tabShowingOriginal[tabId] = false
                         onShowMessage(translateDoneMsg)
                     } else {
                         translatedTabs[tabId] = false
@@ -1567,6 +1626,19 @@ fun BrowserScreen(
             } finally {
                 if (translatingTabId == tabId) {
                     translatingTabId = null
+                }
+            }
+        }
+    }
+
+    // Auto-translate if the site domain is in autoTranslateDomains
+    LaunchedEffect(activeTab.id, activeTab.url, activeTab.isLoading) {
+        if (!activeTab.isLoading && isHttpOrHttps(activeTab.url)) {
+            val host = runCatching { Uri.parse(activeTab.url).host?.lowercase() }.getOrNull()
+            if (host != null && autoTranslateDomains.contains(host)) {
+                if (translatedTabs[activeTab.id] != true && translatingTabId != activeTab.id) {
+                    kotlinx.coroutines.delay(400L)
+                    toggleTranslateToRussian(forcedEnable = true)
                 }
             }
         }
@@ -1933,6 +2005,49 @@ fun BrowserScreen(
                     .imePadding()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    if (translatedTabs[activeTab.id] == true || translatingTabId == activeTab.id) {
+                        ChromeTranslateBanner(
+                            isTranslating = translatingTabId == activeTab.id,
+                            isShowingOriginal = tabShowingOriginal[activeTab.id] == true,
+                            isAlwaysTranslate = isDomainAutoTranslated(activeTab.url),
+                            onToggleOriginal = {
+                                if (tabShowingOriginal[activeTab.id] != true) {
+                                    tabShowingOriginal[activeTab.id] = true
+                                    val holder = sessionPool[activeTab.id]?.takeIf { !it.closed.get() }
+                                    if (holder != null) {
+                                        coroutineScope.launch {
+                                            GeckoEngineManager.showSessionOriginal(holder.session)
+                                        }
+                                    }
+                                }
+                            },
+                            onToggleTranslated = {
+                                if (tabShowingOriginal[activeTab.id] == true) {
+                                    tabShowingOriginal[activeTab.id] = false
+                                    val holder = sessionPool[activeTab.id]?.takeIf { !it.closed.get() }
+                                    if (holder != null) {
+                                        coroutineScope.launch {
+                                            GeckoEngineManager.showSessionTranslated(holder.session)
+                                        }
+                                    }
+                                }
+                            },
+                            onToggleAlwaysTranslate = { enabled ->
+                                toggleDomainAutoTranslate(activeTab.url, enabled)
+                            },
+                            onClose = {
+                                val holder = sessionPool[activeTab.id]?.takeIf { !it.closed.get() }
+                                if (holder != null) {
+                                    coroutineScope.launch {
+                                        GeckoEngineManager.restoreSessionOriginalText(holder.session)
+                                    }
+                                }
+                                translatedTabs[activeTab.id] = false
+                                tabShowingOriginal[activeTab.id] = false
+                            }
+                        )
+                    }
+
                     HorizontalDivider(
                         thickness = 1.dp,
                         color = translucentBorderColor
@@ -2159,5 +2274,130 @@ fun BrowserScreen(
             },
             onDismiss = { showQuickProfileSheet = false }
         )
+    }
+}
+
+@Composable
+private fun ChromeTranslateBanner(
+    isTranslating: Boolean,
+    isShowingOriginal: Boolean,
+    isAlwaysTranslate: Boolean,
+    onToggleOriginal: () -> Unit,
+    onToggleTranslated: () -> Unit,
+    onToggleAlwaysTranslate: (Boolean) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp),
+        tonalElevation = 3.dp,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Translate,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isTranslating) "Перевод страницы..." else "Страница переведена (Русский)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Закрыть перевод",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                // Segmented pills: Оригинал / Перевод
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                        .padding(2.dp)
+                ) {
+                    // "Оригинал"
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isShowingOriginal) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .clickable(enabled = !isTranslating) { onToggleOriginal() }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "Оригинал",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isShowingOriginal) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    // "Перевод"
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (!isShowingOriginal) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .clickable(enabled = !isTranslating) { onToggleTranslated() }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "Перевод",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (!isShowingOriginal) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Checkbox: "Всегда переводить этот сайт"
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onToggleAlwaysTranslate(!isAlwaysTranslate) }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Checkbox(
+                        checked = isAlwaysTranslate,
+                        onCheckedChange = { onToggleAlwaysTranslate(it) },
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Всегда переводить этот сайт",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
     }
 }

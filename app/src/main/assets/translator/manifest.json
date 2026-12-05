@@ -4,11 +4,12 @@
   "version": "1.0",
   "browser_specific_settings": {
     "gecko": {
-      "id": "cloakweb-translator@cloakweb.local"
+      "id": "translator@cloakweb.local"
     }
   },
   "permissions": [
     "nativeMessaging",
+    "nativeMessagingFromContent",
     "geckoViewAddons",
     "<all_urls>"
   ],
@@ -16,6 +17,7 @@
     {
       "matches": ["<all_urls>"],
       "js": ["content.js"],
+      "all_frames": true,
       "run_at": "document_idle"
     }
   ]

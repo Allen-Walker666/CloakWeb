@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.system.Os
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
@@ -37,8 +38,11 @@ object GeckoEngineManager {
     private const val EXTRACTOR_NATIVE_APP = "cloakweb_extractor"
 
     private const val TRANSLATOR_EXTENSION_URI = "resource://android/assets/translator/"
-    internal const val TRANSLATOR_EXTENSION_ID = "cloakweb-translator@cloakweb.local"
+    internal const val TRANSLATOR_EXTENSION_ID = "translator@cloakweb.local"
     private const val TRANSLATOR_NATIVE_APP = "cloakweb_translator"
+
+    @Volatile
+    var onDynamicNodesExtracted: ((session: GeckoSession, segments: List<TextNodeSegment>) -> Unit)? = null
 
     private val GOOGLE_AUTH_HOSTS = setOf(
         "accounts.google.com",
@@ -322,7 +326,12 @@ object GeckoEngineManager {
                                                 }
                                             }
                                         }
-                                        pendingTranslatorExtract.remove(session)?.complete(list)
+                                        val deferred = pendingTranslatorExtract.remove(session)
+                                        if (deferred != null) {
+                                            deferred.complete(list)
+                                        } else if (list.isNotEmpty()) {
+                                            onDynamicNodesExtracted?.invoke(session, list)
+                                        }
                                     }
 
                                     "applied" -> {
@@ -561,21 +570,52 @@ object GeckoEngineManager {
         session: GeckoSession,
         timeoutMs: Long = 4_000L
     ): List<TextNodeSegment> {
-        val port = awaitTranslatorPort(session) ?: return emptyList()
-        val deferred = CompletableDeferred<List<TextNodeSegment>>()
-        pendingTranslatorExtract[session] = deferred
-        return try {
-            val payload = JSONObject().apply {
-                put("action", "extract")
+        var port = translatorSessionPorts[session]
+        if (port == null) {
+            runCatching {
+                session.loadUri("javascript:window.dispatchEvent(new Event('cloakweb-translate-ping'));void(0);")
             }
+            delay(400L)
+            port = awaitTranslatorPort(session, 1_500L)
+        }
+        if (port == null) return emptyList()
+
+        var deferred = CompletableDeferred<List<TextNodeSegment>>()
+        pendingTranslatorExtract[session] = deferred
+        val payload = JSONObject().apply {
+            put("action", "extract")
+        }
+
+        var result: List<TextNodeSegment>? = try {
             runCatching { port.postMessage(payload) }.onFailure {
                 pendingTranslatorExtract.remove(session)
                 return emptyList()
             }
-            withTimeoutOrNull(timeoutMs) { deferred.await() } ?: emptyList()
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
         } finally {
             pendingTranslatorExtract.remove(session)
         }
+
+        if (result == null) {
+            // If port dropped or timed out, dispatch ping and retry extract
+            runCatching {
+                session.loadUri("javascript:window.dispatchEvent(new Event('cloakweb-translate-ping'));void(0);")
+            }
+            delay(400L)
+            port = translatorSessionPorts[session] ?: awaitTranslatorPort(session, 1_200L)
+            if (port != null) {
+                deferred = CompletableDeferred()
+                pendingTranslatorExtract[session] = deferred
+                result = try {
+                    runCatching { port.postMessage(payload) }
+                    withTimeoutOrNull(timeoutMs) { deferred.await() }
+                } finally {
+                    pendingTranslatorExtract.remove(session)
+                }
+            }
+        }
+
+        return result ?: emptyList()
     }
 
     /**
@@ -609,6 +649,28 @@ object GeckoEngineManager {
         } finally {
             pendingTranslatorApply.remove(session)
         }
+    }
+
+    /**
+     * Shows original untranslated text in [session] without clearing translations.
+     */
+    suspend fun showSessionOriginal(session: GeckoSession): Boolean {
+        val port = awaitTranslatorPort(session, 1_000L) ?: return false
+        return runCatching {
+            port.postMessage(JSONObject().apply { put("action", "show_original") })
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Restores translated text in [session].
+     */
+    suspend fun showSessionTranslated(session: GeckoSession): Boolean {
+        val port = awaitTranslatorPort(session, 1_000L) ?: return false
+        return runCatching {
+            port.postMessage(JSONObject().apply { put("action", "show_translated") })
+            true
+        }.getOrDefault(false)
     }
 
     /**
