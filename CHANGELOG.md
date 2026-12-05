@@ -1,3 +1,6 @@
+## v1.33 (2026-12-05)
+- feat: integrate web-based page translator extension
+
 ## v1.32 (2026-12-05)
 - feat: implement formatted changelog in update dialog
 
