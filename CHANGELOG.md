@@ -1,3 +1,6 @@
+## v1.34 (2026-12-05)
+- refactor: overhaul page translation architecture
+
 ## v1.33 (2026-12-05)
 - feat: integrate web-based page translator extension
 
