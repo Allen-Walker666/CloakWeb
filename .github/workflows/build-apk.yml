@@ -9,10 +9,13 @@ permissions:
 
 jobs:
   build:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Setup Java 21
         uses: actions/setup-java@v5
@@ -42,18 +45,52 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug
 
+      - name: Rename APK and Generate Changelog
+        run: |
+          VERSION="1.${{ github.run_number }}"
+          APK_NAME="CloakWeb-v${VERSION}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+          echo "APK_NAME=$APK_NAME" >> $GITHUB_ENV
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+
+          LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+          if [ -n "$LAST_TAG" ]; then
+            CHANGES=$(git log "${LAST_TAG}..HEAD" --no-merges --pretty=format:"- %s" | grep -v "\[skip ci\]" || true)
+          else
+            CHANGES=$(git log -n 10 --no-merges --pretty=format:"- %s" | grep -v "\[skip ci\]" || true)
+          fi
+          if [ -z "$CHANGES" ]; then
+            CHANGES="- Исправления ошибок и оптимизация сборки"
+          fi
+
+          printf "**CloakWeb** — нативный анонимный антидетект-браузер для Android на базе движка Mozilla GeckoView с изоляцией контейнеров, подменой отпечатка устройства, поддержкой расширений (.xpi) и встроенным ИИ-помощником.\n\n### Список изменений в v%s:\n%s\n" "$VERSION" "$CHANGES" > RELEASE_NOTES.md
+
+          touch CHANGELOG.md
+          printf "## v%s (%s)\n%s\n\n" "$VERSION" "$(date +'%Y-%m-%d')" "$CHANGES" > CHANGELOG.tmp
+          cat CHANGELOG.md >> CHANGELOG.tmp
+          mv CHANGELOG.tmp CHANGELOG.md
+
+          printf "# CloakWeb (v%s)\n\nНативный анонимный антидетект-браузер для Android на базе **Mozilla GeckoView** (Kotlin + Jetpack Compose).\n\n### Основные возможности:\n- Изолированные контейнеры сессий для каждого профиля\n- Подмена User-Agent, локали, часового пояса, WebRTC и GPS по IP\n- Поддержка расширений Firefox (.xpi) и встроенный блокировщик трекеров\n- Встроенный переводчик страниц и мульти-провайдерный ИИ-помощник\n\n### Последнее обновление (v%s):\n%s\n\nПолная история версий: [CHANGELOG.md](CHANGELOG.md)\n" "$VERSION" "$VERSION" "$CHANGES" > README.md
+
+      - name: Update Docs in Repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md README.md
+          git commit -m "docs: update changelog and readme for v${{ env.VERSION }} [skip ci]" || exit 0
+          git pull --rebase origin main || true
+          git push
+
       - name: Upload APK
         uses: actions/upload-artifact@v5
         with:
-          name: CloakWeb-debug
-          path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            debug.keystore
+          name: CloakWeb-v${{ env.VERSION }}
+          path: ${{ env.APK_NAME }}
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.${{ github.run_number }}
-          name: CloakWeb 1.${{ github.run_number }}
-          files: app/build/outputs/apk/debug/app-debug.apk
-          
+          tag_name: v${{ env.VERSION }}
+          name: CloakWeb v${{ env.VERSION }}
+          body_path: RELEASE_NOTES.md
+          files: ${{ env.APK_NAME }}
