@@ -68,10 +68,14 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.data.AppUpdateInfo
+import com.example.data.AppUpdateManager
 import com.example.data.CrashReporter
 import com.example.data.GeckoEngineManager
 import com.example.data.GeckoExtensionManager
+import com.example.data.UpdateCheckResult
 import com.example.ui.screens.AppLockScreen
+import com.example.ui.screens.AppUpdateDialog
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.HistorySheet
 import com.example.ui.screens.ProfilePassportSheet
@@ -86,11 +90,14 @@ import com.example.ui.theme.isCloakDarkTheme
 import com.example.viewmodel.CloakUiState
 import com.example.viewmodel.CloakViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import java.io.File
+import java.util.Locale
 
 const val ROUTE_BROWSER = "browser"
 const val ROUTE_PROFILES = "profiles"
@@ -103,6 +110,20 @@ class MainActivity : FragmentActivity() {
     private var activeFileAllowMultiple: Boolean = true
     private var pendingGeckoIntentResult: GeckoResult<Intent>? = null
     internal var onExternalActivityStarted: (() -> Unit)? = null
+    private val incomingIntentUrl = MutableStateFlow<String?>(null)
+
+    private fun extractNavigableUrlFromIntent(intent: Intent?): String? {
+        if (intent == null) return null
+        val uri = intent.data ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        return uri.toString().takeIf { it.isNotBlank() }
+    }
+
+    private fun dispatchIncomingIntent(intent: Intent?) {
+        val url = extractNavigableUrlFromIntent(intent) ?: return
+        incomingIntentUrl.value = url
+    }
 
     private val geckoIntentSenderLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -292,12 +313,18 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         CrashReporter.install(applicationContext)
         GeckoEngineManager.setActivityDelegate(geckoActivityDelegate)
+        if (savedInstanceState == null) {
+            dispatchIncomingIntent(intent)
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
         setContent {
+            val pendingExternalUrl by incomingIntentUrl.collectAsStateWithLifecycle()
             CloakWebRoot(
+                pendingExternalUrl = pendingExternalUrl,
+                onConsumeExternalUrl = { incomingIntentUrl.value = null },
                 onDarkModeChanged = { isDark ->
                     val barStyle = if (isDark) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
@@ -328,6 +355,12 @@ class MainActivity : FragmentActivity() {
                 }
             )
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        dispatchIncomingIntent(intent)
     }
 
     override fun onDestroy() {
@@ -368,6 +401,8 @@ private fun NavHostController.navigateTopLevel(route: String) {
 
 @Composable
 private fun CloakWebRoot(
+    pendingExternalUrl: String?,
+    onConsumeExternalUrl: () -> Unit,
     onDarkModeChanged: (Boolean) -> Unit,
     onFullscreenSystemBars: (Boolean) -> Unit,
     onSecureFlagChanged: (Boolean) -> Unit,
@@ -425,6 +460,56 @@ private fun CloakWebRoot(
     var pendingCrashReport by remember { mutableStateOf(CrashReporter.peekLastCrashReport(context)) }
     val crashCopiedText = stringResource(R.string.crash_dialog_copied)
 
+    // GitHub Releases self-update state
+    val updateScope = rememberCoroutineScope()
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var isCheckingUpdates by remember { mutableStateOf(false) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf<Float?>(null) }
+    var downloadProgressLabel by remember { mutableStateOf<String?>(null) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+    var activeDownloadJob by remember { mutableStateOf<Job?>(null) }
+
+    fun triggerUpdateCheck(isManual: Boolean) {
+        if (isCheckingUpdates || isDownloadingUpdate) return
+        isCheckingUpdates = true
+        updateScope.launch {
+            try {
+                when (val result = AppUpdateManager.checkForUpdate()) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        updateError = null
+                        downloadProgress = null
+                        downloadProgressLabel = null
+                        availableUpdate = result.info
+                    }
+
+                    is UpdateCheckResult.UpToDate -> {
+                        if (isManual) {
+                            viewModel.showMessage(
+                                context.getString(R.string.update_up_to_date, result.currentVersion)
+                            )
+                        }
+                    }
+
+                    is UpdateCheckResult.Error -> {
+                        if (isManual) {
+                            viewModel.showMessage(
+                                context.getString(R.string.update_check_failed, result.message)
+                            )
+                        }
+                    }
+                }
+            } finally {
+                isCheckingUpdates = false
+            }
+        }
+    }
+
+    // Background update check on app startup
+    LaunchedEffect(Unit) {
+        triggerUpdateCheck(isManual = false)
+    }
+
     CloakWebTheme(
         themeMode = state.settings.themeMode,
         accentColor = state.settings.accentColor,
@@ -434,6 +519,10 @@ private fun CloakWebRoot(
             CloakWebApp(
                 viewModel = viewModel,
                 state = state,
+                pendingExternalUrl = pendingExternalUrl,
+                onConsumeExternalUrl = onConsumeExternalUrl,
+                isCheckingUpdates = isCheckingUpdates,
+                onCheckUpdates = { triggerUpdateCheck(isManual = true) },
                 onFullscreenSystemBars = onFullscreenSystemBars,
                 onExternalActivityLaunch = { suppressNextAutoLock.value = true }
             )
@@ -523,6 +612,79 @@ private fun CloakWebRoot(
                     }
                 )
             }
+
+            val updateInfo = availableUpdate
+            if (updateInfo != null && !state.isAppLocked && crashReport == null) {
+                AppUpdateDialog(
+                    update = updateInfo,
+                    isDownloading = isDownloadingUpdate,
+                    downloadProgress = downloadProgress,
+                    progressLabel = downloadProgressLabel,
+                    errorMessage = updateError,
+                    onStartDownload = {
+                        if (isDownloadingUpdate) return@AppUpdateDialog
+                        isDownloadingUpdate = true
+                        updateError = null
+                        downloadProgress = 0f
+                        downloadProgressLabel = "0%"
+                        activeDownloadJob = updateScope.launch {
+                            try {
+                                val downloadResult = AppUpdateManager.downloadUpdateApk(
+                                    context = context,
+                                    downloadUrl = updateInfo.downloadUrl,
+                                    expectedSizeBytes = updateInfo.fileSizeBytes,
+                                    onProgress = { downloaded, total, fraction ->
+                                        val downloadedMb = downloaded / (1024f * 1024f)
+                                        val label = if (total > 0L && fraction != null) {
+                                            val totalMb = total / (1024f * 1024f)
+                                            val pct = (fraction * 100f).toInt().coerceIn(0, 100)
+                                            String.format(
+                                                Locale.US,
+                                                "%d%% (%.1f / %.1f МБ)",
+                                                pct,
+                                                downloadedMb,
+                                                totalMb
+                                            )
+                                        } else {
+                                            String.format(Locale.US, "%.1f МБ", downloadedMb)
+                                        }
+                                        updateScope.launch {
+                                            downloadProgress = fraction
+                                            downloadProgressLabel = label
+                                        }
+                                    }
+                                )
+                                downloadResult.onSuccess { apkFile ->
+                                    isDownloadingUpdate = false
+                                    suppressNextAutoLock.value = true
+                                    val launchRes = AppUpdateManager.launchApkInstaller(context, apkFile)
+                                    launchRes.onSuccess {
+                                        availableUpdate = null
+                                    }.onFailure { err ->
+                                        updateError = context.getString(
+                                            R.string.update_install_failed,
+                                            err.localizedMessage ?: err.javaClass.simpleName
+                                        )
+                                    }
+                                }.onFailure { err ->
+                                    isDownloadingUpdate = false
+                                    updateError = err.localizedMessage ?: "Ошибка загрузки обновления"
+                                }
+                            } finally {
+                                isDownloadingUpdate = false
+                                activeDownloadJob = null
+                            }
+                        }
+                    },
+                    onDismiss = {
+                        activeDownloadJob?.cancel()
+                        activeDownloadJob = null
+                        isDownloadingUpdate = false
+                        updateError = null
+                        availableUpdate = null
+                    }
+                )
+            }
         }
     }
 }
@@ -531,6 +693,10 @@ private fun CloakWebRoot(
 private fun CloakWebApp(
     viewModel: CloakViewModel,
     state: CloakUiState,
+    pendingExternalUrl: String?,
+    onConsumeExternalUrl: () -> Unit,
+    isCheckingUpdates: Boolean,
+    onCheckUpdates: () -> Unit,
     onFullscreenSystemBars: (Boolean) -> Unit,
     onExternalActivityLaunch: () -> Unit
 ) {
@@ -582,6 +748,13 @@ private fun CloakWebApp(
 
     LaunchedEffect(isFullscreenVideo) {
         onFullscreenSystemBars(isFullscreenVideo)
+    }
+
+    LaunchedEffect(pendingExternalUrl) {
+        val targetUrl = pendingExternalUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        onConsumeExternalUrl()
+        viewModel.navigateActiveTab(targetUrl)
+        navController.navigateTopLevel(ROUTE_BROWSER)
     }
 
     LaunchedEffect(state.snackbarMessage) {
@@ -808,6 +981,8 @@ private fun CloakWebApp(
                     onToggleExtensionEnabled = viewModel::toggleExtensionEnabled,
                     onUninstallExtension = viewModel::uninstallExtension,
                     onShowMessage = viewModel::showMessage,
+                    isCheckingUpdates = isCheckingUpdates,
+                    onCheckUpdates = onCheckUpdates,
                     onExternalActivityLaunch = onExternalActivityLaunch,
                     onBack = { navController.navigateTopLevel(ROUTE_BROWSER) }
                 )

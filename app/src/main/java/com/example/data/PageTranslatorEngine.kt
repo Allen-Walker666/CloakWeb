@@ -173,13 +173,15 @@ object PageTranslatorEngine {
     }
 
     /**
-     * Translates extracted text segments into Russian in parallel batches.
-     * Uses fast HTTPS translation endpoint (no DOM mutation, zero setup required) with optional
-     * Gemini API fallback if configured and needed.
+     * Translates extracted DOM text-node segments into Russian in parallel batches.
+     * Prioritizes the connected AI provider ([GeminiApiClient.translateBatchWithProvider]) with
+     * automatic fallback to the lightweight HTTPS translation endpoint if the provider is
+     * unavailable or returns malformed output.
      */
     suspend fun translateSegmentsToRussian(
         segments: List<TextNodeSegment>,
-        settings: BrowserSettings
+        settings: BrowserSettings,
+        onBatchReady: (suspend (Map<Int, String>) -> Unit)? = null
     ): Result<Map<Int, String>> = withContext(Dispatchers.IO) {
         if (segments.isEmpty()) return@withContext Result.success(emptyMap())
 
@@ -196,7 +198,7 @@ object PageTranslatorEngine {
         var currentLen = 0
         for (t in textList) {
             val addLen = t.length + CHUNK_SEPARATOR.length
-            if (currentBatch.isNotEmpty() && (currentLen + addLen > MAX_BATCH_CHARS || currentBatch.size >= 25)) {
+            if (currentBatch.isNotEmpty() && (currentLen + addLen > MAX_BATCH_CHARS || currentBatch.size >= 20)) {
                 batches.add(currentBatch)
                 currentBatch = mutableListOf()
                 currentLen = 0
@@ -208,28 +210,43 @@ object PageTranslatorEngine {
             batches.add(currentBatch)
         }
 
-        val translatedBySource = mutableMapOf<String, String>()
-        var anySuccess = false
+        val translatedBySource = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val anySuccess = java.util.concurrent.atomic.AtomicBoolean(false)
 
         coroutineScope {
             val deferred = batches.map { batch ->
                 async {
-                    val result = translateBatchViaTranslateEndpoint(batch)
+                    val aiResult = if (!GeminiApiClient.providerRequiresKey(settings)) {
+                        GeminiApiClient.translateBatchWithProvider(settings, batch)
+                    } else {
+                        null
+                    }
+                    val result = aiResult
+                        ?: translateBatchViaTranslateEndpoint(batch)
                         ?: translateBatchViaGeminiIfConfigured(batch, settings)
-                    batch to result
-                }
-            }
-            deferred.awaitAll().forEach { (batch, translatedList) ->
-                if (translatedList != null && translatedList.size == batch.size) {
-                    anySuccess = true
-                    batch.forEachIndexed { i, src ->
-                        translatedBySource[src] = translatedList[i]
+
+                    if (result != null && result.size == batch.size) {
+                        anySuccess.set(true)
+                        val batchIndexMap = mutableMapOf<Int, String>()
+                        batch.forEachIndexed { i, src ->
+                            val translated = result[i]
+                            if (translated.isNotBlank()) {
+                                translatedBySource[src] = translated
+                                uniqueTexts[src]?.forEach { idx ->
+                                    batchIndexMap[idx] = translated
+                                }
+                            }
+                        }
+                        if (batchIndexMap.isNotEmpty() && onBatchReady != null) {
+                            onBatchReady(batchIndexMap)
+                        }
                     }
                 }
             }
+            deferred.awaitAll()
         }
 
-        if (!anySuccess) {
+        if (!anySuccess.get()) {
             return@withContext Result.failure(IllegalStateException("Не удалось перевести текст страницы"))
         }
 

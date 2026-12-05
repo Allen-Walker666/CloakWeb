@@ -191,6 +191,161 @@
       return 0;
     }
 
+    const TRANSLATE_SKIP_TAGS = {
+      SCRIPT: true,
+      STYLE: true,
+      NOSCRIPT: true,
+      TEMPLATE: true,
+      CODE: true,
+      PRE: true,
+      TEXTAREA: true,
+      INPUT: true,
+      SELECT: true,
+      OPTION: true,
+      SVG: true,
+      MATH: true,
+      IFRAME: true,
+      CANVAS: true,
+      HEAD: true,
+      TITLE: true,
+      META: true,
+      LINK: true
+    };
+    const MAX_TRANSLATE_NODES = 260;
+
+    function isElementVisibleForTranslation(el) {
+      if (!el) return false;
+      if (el.hidden) return false;
+      if (el.getAttribute && el.getAttribute("aria-hidden") === "true") return false;
+      try {
+        const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+        if (style) {
+          if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || style.opacity === "0") {
+            return false;
+          }
+        }
+        if (el.getClientRects && el.getClientRects().length === 0) {
+          return false;
+        }
+      } catch (_) {}
+      return true;
+    }
+
+    function handleCollectTranslatableNodes() {
+      try {
+        if (!document.body) return "[]";
+
+        // If already translated, restore original first before re-collecting so originals stay clean
+        if (window.__cloakTransActive && Array.isArray(window.__cloakTransNodes)) {
+          handleRestoreTranslations();
+        }
+
+        const nodes = [];
+        const payload = [];
+        const walker = document.createTreeWalker(
+          document.body,
+          NodeFilter.SHOW_TEXT,
+          {
+            acceptNode: function (node) {
+              try {
+                if (!node || !node.nodeValue) return NodeFilter.FILTER_REJECT;
+                const raw = node.nodeValue;
+                const trimmed = raw.trim();
+                if (trimmed.length < 2) return NodeFilter.FILTER_REJECT;
+                if (/^[\d\s.,:;!?@#$%^&*()_+\-=\[\]{}|/\\<>~`'"•·—–…]+$/.test(trimmed)) {
+                  return NodeFilter.FILTER_REJECT;
+                }
+                const parent = node.parentElement;
+                if (!parent) return NodeFilter.FILTER_REJECT;
+                if (TRANSLATE_SKIP_TAGS[parent.tagName]) return NodeFilter.FILTER_REJECT;
+                if (parent.isContentEditable) return NodeFilter.FILTER_REJECT;
+                if (parent.closest && parent.closest('[translate="no"], .notranslate, code, pre, script, style, noscript')) {
+                  return NodeFilter.FILTER_REJECT;
+                }
+                if (!isElementVisibleForTranslation(parent)) {
+                  return NodeFilter.FILTER_REJECT;
+                }
+                return NodeFilter.FILTER_ACCEPT;
+              } catch (_) {
+                return NodeFilter.FILTER_REJECT;
+              }
+            }
+          }
+        );
+
+        let current;
+        let idx = 0;
+        while ((current = walker.nextNode()) && idx < MAX_TRANSLATE_NODES) {
+          const orig = current.nodeValue;
+          nodes.push({ node: current, orig: orig });
+          payload.push({ i: idx, t: orig });
+          idx++;
+        }
+
+        window.__cloakTransNodes = nodes;
+        window.__cloakTransActive = false;
+        return JSON.stringify(payload);
+      } catch (_) {
+        return "[]";
+      }
+    }
+
+    function handleApplyTranslations(translationsJson) {
+      try {
+        const nodes = window.__cloakTransNodes;
+        if (!Array.isArray(nodes) || nodes.length === 0) return 0;
+        const map = typeof translationsJson === "string"
+          ? JSON.parse(translationsJson)
+          : (translationsJson || {});
+        let applied = 0;
+        for (let i = 0; i < nodes.length; i++) {
+          const key = String(i);
+          if (Object.prototype.hasOwnProperty.call(map, key)) {
+            const entry = nodes[i];
+            const translated = map[key];
+            if (entry && entry.node && entry.node.isConnected && typeof translated === "string" && translated.trim().length > 0) {
+              const orig = entry.orig || "";
+              const leadMatch = orig.match(/^\s*/);
+              const trailMatch = orig.match(/\s*$/);
+              const lead = leadMatch ? leadMatch[0] : "";
+              const trail = trailMatch ? trailMatch[0] : "";
+              entry.node.nodeValue = lead + translated.trim() + trail;
+              applied++;
+            }
+          }
+        }
+        if (applied > 0) {
+          window.__cloakTransActive = true;
+        }
+        return applied;
+      } catch (_) {
+        return 0;
+      }
+    }
+
+    function handleRestoreTranslations() {
+      try {
+        const nodes = window.__cloakTransNodes;
+        if (!Array.isArray(nodes) || nodes.length === 0) {
+          window.__cloakTransActive = false;
+          return 0;
+        }
+        let restored = 0;
+        for (let i = 0; i < nodes.length; i++) {
+          const entry = nodes[i];
+          if (entry && entry.node && entry.node.isConnected) {
+            entry.node.nodeValue = entry.orig;
+            restored++;
+          }
+        }
+        window.__cloakTransActive = false;
+        return restored;
+      } catch (_) {
+        window.__cloakTransActive = false;
+        return 0;
+      }
+    }
+
     const port = browser.runtime.connectNative("cloakweb_extractor");
     port.onMessage.addListener(function (msg) {
       try {
@@ -233,6 +388,27 @@
             host: (window.location && window.location.hostname) ? String(window.location.hostname) : "",
             cookie: typeof document.cookie === "string" ? document.cookie : ""
           });
+        } else if (msg.type === "translate_collect") {
+          const segmentsJson = handleCollectTranslatableNodes();
+          port.postMessage({
+            type: "translate_nodes_result",
+            requestId: msg.requestId || "",
+            segmentsJson: segmentsJson
+          });
+        } else if (msg.type === "translate_apply") {
+          const appliedCount = handleApplyTranslations(msg.translationsJson || "{}");
+          port.postMessage({
+            type: "translate_apply_result",
+            requestId: msg.requestId || "",
+            appliedCount: appliedCount
+          });
+        } else if (msg.type === "translate_restore") {
+          const restoredCount = handleRestoreTranslations();
+          port.postMessage({
+            type: "translate_restore_result",
+            requestId: msg.requestId || "",
+            restoredCount: restoredCount
+          });
         }
       } catch (innerErr) {
         try {
@@ -255,6 +431,24 @@
               requestId: msg.requestId || "",
               host: "",
               cookie: ""
+            });
+          } else if (msg && msg.type === "translate_collect") {
+            port.postMessage({
+              type: "translate_nodes_result",
+              requestId: msg.requestId || "",
+              segmentsJson: "[]"
+            });
+          } else if (msg && msg.type === "translate_apply") {
+            port.postMessage({
+              type: "translate_apply_result",
+              requestId: msg.requestId || "",
+              appliedCount: 0
+            });
+          } else if (msg && msg.type === "translate_restore") {
+            port.postMessage({
+              type: "translate_restore_result",
+              requestId: msg.requestId || "",
+              restoredCount: 0
             });
           }
         } catch (_) {}

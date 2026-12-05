@@ -94,6 +94,9 @@ object GeckoEngineManager {
     private val pendingExtractions = ConcurrentHashMap<String, CompletableDeferred<String>>()
     private val pendingFormActions = ConcurrentHashMap<String, CompletableDeferred<Int>>()
     private val pendingCookieExtractions = ConcurrentHashMap<String, CompletableDeferred<Pair<String, String>>>()
+    private val pendingTranslateNodes = ConcurrentHashMap<String, CompletableDeferred<String>>()
+    private val pendingTranslateApply = ConcurrentHashMap<String, CompletableDeferred<Int>>()
+    private val pendingTranslateRestore = ConcurrentHashMap<String, CompletableDeferred<Int>>()
 
     @Synchronized
     fun getOrCreateRuntime(
@@ -276,6 +279,24 @@ object GeckoEngineManager {
                                         val cookie = json.optString("cookie", "").trim()
                                         pendingCookieExtractions.remove(reqId)?.complete(host to cookie)
                                     }
+
+                                    "translate_nodes_result" -> {
+                                        val reqId = json.optString("requestId", "")
+                                        val segmentsJson = json.optString("segmentsJson", "[]")
+                                        pendingTranslateNodes.remove(reqId)?.complete(segmentsJson)
+                                    }
+
+                                    "translate_apply_result" -> {
+                                        val reqId = json.optString("requestId", "")
+                                        val appliedCount = json.optInt("appliedCount", 0)
+                                        pendingTranslateApply.remove(reqId)?.complete(appliedCount)
+                                    }
+
+                                    "translate_restore_result" -> {
+                                        val reqId = json.optString("requestId", "")
+                                        val restoredCount = json.optInt("restoredCount", 0)
+                                        pendingTranslateRestore.remove(reqId)?.complete(restoredCount)
+                                    }
                                 }
                             }
 
@@ -413,6 +434,96 @@ object GeckoEngineManager {
             if (sameSite) cookie else null
         } finally {
             pendingCookieExtractions.remove(reqId)
+        }
+    }
+
+    /**
+     * Walks visible DOM Text nodes in [session] via `document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)`,
+     * caches their original text inside the page, and returns the segments for batch translation.
+     */
+    suspend fun collectTranslatableTextNodes(
+        session: GeckoSession,
+        timeoutMs: Long = 3_000L
+    ): List<TextNodeSegment> {
+        val port = sessionPorts[session] ?: return emptyList()
+        val reqId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<String>()
+        pendingTranslateNodes[reqId] = deferred
+        return try {
+            val payload = JSONObject().apply {
+                put("type", "translate_collect")
+                put("requestId", reqId)
+            }
+            runCatching { port.postMessage(payload) }.onFailure {
+                pendingTranslateNodes.remove(reqId)
+                return emptyList()
+            }
+            val rawJson = withTimeoutOrNull(timeoutMs) { deferred.await() }.orEmpty()
+            PageTranslatorEngine.parseExtractedSegments(rawJson)
+        } finally {
+            pendingTranslateNodes.remove(reqId)
+        }
+    }
+
+    /**
+     * Replaces cached DOM Text nodes in [session] with translated Russian strings in-place without
+     * mutating HTML tags or reloading the page.
+     */
+    suspend fun applyTranslatedTextNodes(
+        session: GeckoSession,
+        translations: Map<Int, String>,
+        timeoutMs: Long = 3_000L
+    ): Int {
+        if (translations.isEmpty()) return 0
+        val port = sessionPorts[session] ?: return 0
+        val reqId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<Int>()
+        pendingTranslateApply[reqId] = deferred
+        return try {
+            val mapJson = JSONObject().apply {
+                translations.forEach { (idx, translated) ->
+                    put(idx.toString(), translated)
+                }
+            }.toString()
+            val payload = JSONObject().apply {
+                put("type", "translate_apply")
+                put("requestId", reqId)
+                put("translationsJson", mapJson)
+            }
+            runCatching { port.postMessage(payload) }.onFailure {
+                pendingTranslateApply.remove(reqId)
+                return 0
+            }
+            withTimeoutOrNull(timeoutMs) { deferred.await() } ?: 0
+        } finally {
+            pendingTranslateApply.remove(reqId)
+        }
+    }
+
+    /**
+     * Restores all previously translated DOM Text nodes in [session] from the in-page cache
+     * without reloading the page.
+     */
+    suspend fun restoreOriginalTextNodes(
+        session: GeckoSession,
+        timeoutMs: Long = 2_500L
+    ): Int {
+        val port = sessionPorts[session] ?: return 0
+        val reqId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<Int>()
+        pendingTranslateRestore[reqId] = deferred
+        return try {
+            val payload = JSONObject().apply {
+                put("type", "translate_restore")
+                put("requestId", reqId)
+            }
+            runCatching { port.postMessage(payload) }.onFailure {
+                pendingTranslateRestore.remove(reqId)
+                return 0
+            }
+            withTimeoutOrNull(timeoutMs) { deferred.await() } ?: 0
+        } finally {
+            pendingTranslateRestore.remove(reqId)
         }
     }
 

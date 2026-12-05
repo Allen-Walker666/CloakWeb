@@ -24,19 +24,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -57,15 +51,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.MainActivity
@@ -76,16 +67,15 @@ import com.example.data.DeepMaskingScriptBuilder
 import com.example.data.DeviceProfile
 import com.example.data.GeckoEngineManager
 import com.example.data.GeckoExtensionManager
-import com.example.data.GeminiApiClient
-import com.example.data.GeminiResult
 import com.example.data.PageTranslatorEngine
 import com.example.data.TempAccountRecord
-import com.example.data.TextNodeSegment
 import com.example.ui.theme.isCloakDarkTheme
 import com.example.viewmodel.CloakUiState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -105,10 +95,32 @@ private class TabGeckoHolder(
     var isLoading: Boolean = false,
     var progress: Int = 0,
     var lastLoadedUrl: String = "",
+    var lastRequestedUrl: String = "",
     var lastLoadedReloadNonce: Long = -1L,
     var lastAppliedSettingsSignature: String = "",
-    var isGoogleAuth: Boolean = false
-)
+    var isGoogleAuth: Boolean = false,
+    var attachedView: GeckoView? = null
+) {
+    fun hasLoadedUrl(targetUrl: String): Boolean {
+        if (targetUrl.isBlank()) return false
+        if (lastLoadedUrl == targetUrl || currentUrl == targetUrl || lastRequestedUrl == targetUrl) {
+            return true
+        }
+        val normalizedTarget = targetUrl.trimEnd('/')
+        return normalizedTarget.isNotEmpty() && (
+            lastLoadedUrl.trimEnd('/') == normalizedTarget ||
+                currentUrl.trimEnd('/') == normalizedTarget ||
+                lastRequestedUrl.trimEnd('/') == normalizedTarget
+            )
+    }
+}
+
+private object BrowserSessionStore {
+    val sessions = mutableStateMapOf<String, TabGeckoHolder>()
+    val translatedTabs = mutableStateMapOf<String, Boolean>()
+    var lastAppliedWipeNonce: Long = 0L
+    var lastAppliedIncognitoCleanupNonce: Long = 0L
+}
 
 private tailrec fun Context.findMainActivity(): MainActivity? = when (this) {
     is MainActivity -> this
@@ -119,6 +131,20 @@ private tailrec fun Context.findMainActivity(): MainActivity? = when (this) {
 private val BLOCKED_EXTERNAL_SCHEMES = setOf(
     "vbscript", "file", "content"
 )
+
+private val EXTERNAL_APP_DOMAINS = setOf(
+    "t.me",
+    "youtube.com",
+    "youtu.be",
+    "play.google.com"
+)
+
+private fun isAllowedExternalAppHost(host: String?): Boolean {
+    val normalized = host?.lowercase()?.trim() ?: return false
+    return EXTERNAL_APP_DOMAINS.any { domain ->
+        normalized == domain || normalized.endsWith(".$domain")
+    }
+}
 
 private fun isHttpOrHttps(url: String?): Boolean {
     if (url.isNullOrBlank()) return false
@@ -204,12 +230,9 @@ fun BrowserScreen(
     var pendingPrompt by remember { mutableStateOf<PendingGeckoPrompt?>(null) }
     var activePopup by remember { mutableStateOf<PopupGeckoHolder?>(null) }
 
-    // Page translation overlay state (non-destructive: never overwrites GeckoView DOM)
-    val translatedTabs = remember { mutableStateMapOf<String, Boolean>() }
-    val translationCache = remember { mutableStateMapOf<String, PageTranslationOverlayState>() }
-    var translationOverlay by remember { mutableStateOf<PageTranslationOverlayState?>(null) }
+    // In-page DOM translation state persisted per tab across Settings navigation
+    val translatedTabs = BrowserSessionStore.translatedTabs
     var translatingTabId by remember { mutableStateOf<String?>(null) }
-    val copiedTranslationMsg = stringResource(R.string.ai_sheet_copied)
 
     // Fullscreen video state reported by GeckoSession.ContentDelegate.onFullScreen
     var isFullscreenContent by remember { mutableStateOf(false) }
@@ -223,10 +246,6 @@ fun BrowserScreen(
     // Address bar state
     var isAddressBarFocused by remember { mutableStateOf(false) }
     var addressFieldValue by remember { mutableStateOf(TextFieldValue(activeTab.url)) }
-
-    val density = LocalDensity.current
-    var topBarHeightPx by remember { mutableIntStateOf(0) }
-    var bottomBarHeightPx by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(isAddressBarFocused) {
         onAddressBarFocusChanged(isAddressBarFocused)
@@ -245,13 +264,11 @@ fun BrowserScreen(
     val currentFullscreenCallback by rememberUpdatedState(onFullscreenChanged)
     val currentExternalLaunchCallback by rememberUpdatedState(onExternalActivityLaunch)
 
-    // Pool of live GeckoSessions keyed by tabId
-    val sessionPool = remember { mutableStateMapOf<String, TabGeckoHolder>() }
+    // Process-persisted pool of live GeckoSessions keyed by tabId so returning from Settings never reloads pages
+    val sessionPool = BrowserSessionStore.sessions
     val crashedTabs = remember { mutableStateMapOf<String, Boolean>() }
     var poolRevision by remember { mutableIntStateOf(0) }
     var attachedGeckoView by remember { mutableStateOf<GeckoView?>(null) }
-    var lastAppliedWipeNonce by remember { mutableStateOf(state.sessionWipeNonce) }
-    var lastAppliedIncognitoCleanupNonce by remember { mutableStateOf(state.incognitoCleanupNonce) }
 
     // GeckoRuntime is created lazily on first web session open to keep cold Start Page launch fast
     // and avoid unnecessary native Gecko library loading while on the Start Page.
@@ -325,6 +342,12 @@ fun BrowserScreen(
         if (holder.closed.compareAndSet(false, true)) {
             runCatching {
                 GeckoEngineManager.detachTextExtractor(holder.session)
+                holder.attachedView?.let { holderView ->
+                    if (holderView.session === holder.session) {
+                        holderView.releaseSession()
+                    }
+                }
+                holder.attachedView = null
                 val view = attachedGeckoView
                 if (view != null && view.session === holder.session) {
                     view.releaseSession()
@@ -508,19 +531,23 @@ fun BrowserScreen(
             return false
         }
 
-        val parsedIntent = runCatching {
-            Intent.parseUri(rawUri, Intent.URI_INTENT_SCHEME)
-        }.getOrNull()
+        val parsedIntent = if (scheme == "mailto" || scheme == "tel") {
+            Intent(Intent.ACTION_VIEW, uri)
+        } else {
+            runCatching {
+                Intent.parseUri(rawUri, Intent.URI_INTENT_SCHEME)
+            }.getOrNull()
+        }
         if (parsedIntent == null) {
             currentBlockedCallback()
             return true
         }
 
         // Prevent explicit component/selector hijacking while preserving target package
-        // (including com.google.android.gms for Passkeys/FIDO2 and native bank/messenger apps).
+        // (including com.google.android.gms for Passkeys/FIDO2 and native apps).
         parsedIntent.component = null
         parsedIntent.selector = null
-        if (parsedIntent.`package` != "com.google.android.gms") {
+        if (scheme != "mailto" && scheme != "tel" && parsedIntent.`package` != "com.google.android.gms") {
             parsedIntent.addCategory(Intent.CATEGORY_BROWSABLE)
         }
         parsedIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -599,14 +626,15 @@ fun BrowserScreen(
                 recalculateGoogleAuthCookieBypass()
             }
 
-            // App Links (YouTube, Telegram, banks, marketplaces): hand off to dedicated native apps
-            // when enabled, not an internal redirect, and not a Google Auth domain.
+            // Only hand off explicitly allowlisted app domains (t.me, youtube.com, youtu.be, play.google.com)
+            // on non-redirect user navigations; allow all other http/https links, JS redirects, search
+            // redirects, and post-auth redirect chains to stay inside GeckoView.
             if (
-                scheme == "https" &&
-                !isPopup &&
                 currentSettings.openLinksInApps &&
+                !isPopup &&
                 !request.isRedirect &&
                 !isGoogleAuth &&
+                isAllowedExternalAppHost(parsedUri?.host) &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
             ) {
                 val appLinkIntent = Intent(Intent.ACTION_VIEW, parsedUri).apply {
@@ -629,7 +657,7 @@ fun BrowserScreen(
             return GeckoResult.fromValue(AllowOrDeny.ALLOW)
         }
 
-        // Non-standard schemes & intent:// links
+        // Explicit external schemes (intent://, tg://, mailto:, tel:, etc.)
         handleExternalUri(session, rawUri)
         return GeckoResult.fromValue(AllowOrDeny.DENY)
     }
@@ -887,42 +915,8 @@ fun BrowserScreen(
         return "${profile.id}|$effectiveDesktop|${profile.userAgent.hashCode()}|${profile.layers.navigatorAndLocale}|${settings.adBlockEnabled}|${settings.javaScriptEnabled}"
     }
 
-    fun getOrCreateHolder(
-        tabId: String,
-        profile: DeviceProfile,
-        isIncognito: Boolean
-    ): TabGeckoHolder {
-        val existing = sessionPool[tabId]
-        // Reuse existing session if open and bound to the same profile container (contextId) & incognito mode
-        if (existing != null &&
-            !existing.closed.get() &&
-            existing.session.isOpen &&
-            existing.isIncognito == isIncognito &&
-            (isIncognito || existing.profileId == profile.id)
-        ) {
-            return existing
-        }
-
-        // Profile container changed or old session closed: replace cleanly
-        if (existing != null) {
-            sessionPool.remove(tabId)
-            closeHolder(existing)
-        }
-
-        val session = GeckoEngineManager.createSession(
-            profile = profile,
-            isDesktopMode = currentSettings.desktopMode,
-            isIncognito = isIncognito,
-            settings = currentSettings
-        )
-
-        val holder = TabGeckoHolder(
-            session = session,
-            profileId = profile.id,
-            isIncognito = isIncognito,
-            lastAppliedSettingsSignature = buildSessionSignature(profile, currentSettings)
-        )
-
+    fun attachSessionDelegates(tabId: String, holder: TabGeckoHolder) {
+        val session = holder.session
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
                 session: GeckoSession,
@@ -1122,6 +1116,46 @@ fun BrowserScreen(
                 return GeckoResult.fromValue(true)
             }
         }
+    }
+
+    fun getOrCreateHolder(
+        tabId: String,
+        profile: DeviceProfile,
+        isIncognito: Boolean
+    ): TabGeckoHolder {
+        val existing = sessionPool[tabId]
+        // Reuse existing live session if open and bound to the same profile container (contextId) & incognito mode
+        if (existing != null &&
+            !existing.closed.get() &&
+            existing.session.isOpen &&
+            existing.isIncognito == isIncognito &&
+            (isIncognito || existing.profileId == profile.id)
+        ) {
+            attachSessionDelegates(tabId, existing)
+            return existing
+        }
+
+        // Profile container changed or old session closed: replace cleanly
+        if (existing != null) {
+            sessionPool.remove(tabId)
+            closeHolder(existing)
+        }
+
+        val session = GeckoEngineManager.createSession(
+            profile = profile,
+            isDesktopMode = currentSettings.desktopMode,
+            isIncognito = isIncognito,
+            settings = currentSettings
+        )
+
+        val holder = TabGeckoHolder(
+            session = session,
+            profileId = profile.id,
+            isIncognito = isIncognito,
+            lastAppliedSettingsSignature = buildSessionSignature(profile, currentSettings)
+        )
+
+        attachSessionDelegates(tabId, holder)
 
         val runtime = GeckoEngineManager.getOrCreateRuntime(
             context = context.applicationContext,
@@ -1132,6 +1166,15 @@ fun BrowserScreen(
         GeckoEngineManager.attachTextExtractor(session)
         sessionPool[tabId] = holder
         return holder
+    }
+
+    // Rebind delegates for all surviving live GeckoSessions whenever BrowserScreen re-enters composition
+    LaunchedEffect(Unit) {
+        sessionPool.entries.toList().forEach { (tabId, holder) ->
+            if (!holder.closed.get() && holder.session.isOpen) {
+                attachSessionDelegates(tabId, holder)
+            }
+        }
     }
 
     // Sync address bar text with active tab URL when unfocused
@@ -1178,14 +1221,14 @@ fun BrowserScreen(
 
     // Notify when incognito tab is closed (Gecko native private browsing clears private state on session close)
     LaunchedEffect(state.incognitoCleanupNonce) {
-        if (state.incognitoCleanupNonce != lastAppliedIncognitoCleanupNonce) {
-            lastAppliedIncognitoCleanupNonce = state.incognitoCleanupNonce
+        if (state.incognitoCleanupNonce != BrowserSessionStore.lastAppliedIncognitoCleanupNonce) {
+            BrowserSessionStore.lastAppliedIncognitoCleanupNonce = state.incognitoCleanupNonce
             GeckoEngineManager.clearCachesOnly()
             onShowMessage(incognitoWipedMsg)
         }
     }
 
-    // Dispose all pooled GeckoSessions when BrowserScreen leaves composition
+    // Detach GeckoView cleanly when leaving BrowserScreen (e.g. to Settings), keeping live GeckoSessions intact
     DisposableEffect(Unit) {
         onDispose {
             if (isFullscreenContent) {
@@ -1193,18 +1236,28 @@ fun BrowserScreen(
                 currentFullscreenCallback(false)
             }
             closePopup(activePopup)
-            attachedGeckoView?.let { view ->
+            val departingView = attachedGeckoView
+            departingView?.let { view ->
                 runCatching {
                     if (view.session != null) {
                         view.releaseSession()
                     }
                 }
             }
+            sessionPool.values.forEach { holder ->
+                if (holder.attachedView === departingView) {
+                    holder.attachedView = null
+                }
+            }
             attachedGeckoView = null
-            sessionPool.values.toList().forEach { closeHolder(it) }
-            sessionPool.clear()
             onAddressBarFocusChanged(false)
-            GeckoEngineManager.setGoogleAuthCookieBypass(false, currentSettings, currentProfile)
+            val isActivityFinishing = (context as? MainActivity)?.isFinishing == true ||
+                context.findMainActivity()?.isFinishing == true
+            if (isActivityFinishing) {
+                sessionPool.values.toList().forEach { closeHolder(it) }
+                sessionPool.clear()
+                GeckoEngineManager.setGoogleAuthCookieBypass(false, currentSettings, currentProfile)
+            }
         }
     }
 
@@ -1256,20 +1309,20 @@ fun BrowserScreen(
             }
         }
 
+        val reloadRequested = holder.lastLoadedReloadNonce != -1L &&
+            holder.lastLoadedReloadNonce != activeTab.reloadNonce
+        val urlChanged = activeTab.url.isNotBlank() && !holder.hasLoadedUrl(activeTab.url)
+
         val needsLoad = containerChanged ||
             (activeTab.isSelfTest && (
-                holder.lastLoadedUrl != activeTab.url ||
+                urlChanged ||
                     holder.lastLoadedReloadNonce != activeTab.reloadNonce ||
                     settingsChanged
                 )) ||
-            (!activeTab.isSelfTest && (
-                settingsChanged ||
-                    holder.lastLoadedReloadNonce != activeTab.reloadNonce ||
-                    (holder.lastLoadedUrl != activeTab.url && holder.currentUrl != activeTab.url)
-                ))
+            (!activeTab.isSelfTest && (urlChanged || reloadRequested))
 
         if (needsLoad && activeTab.url.isNotBlank()) {
-            val targetUrl = if ((settingsChanged || containerChanged) && !activeTab.isSelfTest) {
+            val targetUrl = if (containerChanged && !activeTab.isSelfTest) {
                 holder.currentUrl.takeIf {
                     isHttpOrHttps(it) || it.startsWith("about:") || it.startsWith("moz-extension:")
                 } ?: activeTab.url
@@ -1288,6 +1341,7 @@ fun BrowserScreen(
                 )
                 recalculateGoogleAuthCookieBypass()
             }
+            holder.lastRequestedUrl = targetUrl
             holder.lastLoadedUrl = targetUrl
             holder.lastLoadedReloadNonce = activeTab.reloadNonce
             runCatching {
@@ -1300,7 +1354,7 @@ fun BrowserScreen(
                     holder.session.load(
                         GeckoSession.Loader().data(html.toByteArray(Charsets.UTF_8), "text/html")
                     )
-                } else if (settingsChanged && targetUrl == holder.currentUrl && !containerChanged) {
+                } else if (reloadRequested && !urlChanged && !containerChanged) {
                     holder.session.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
                 } else {
                     val loader = GeckoSession.Loader().uri(targetUrl)
@@ -1317,8 +1371,8 @@ fun BrowserScreen(
 
     // Handle explicit session wipe (cookies, cache, DOM storage)
     LaunchedEffect(state.sessionWipeNonce) {
-        if (state.sessionWipeNonce != lastAppliedWipeNonce) {
-            lastAppliedWipeNonce = state.sessionWipeNonce
+        if (state.sessionWipeNonce != BrowserSessionStore.lastAppliedWipeNonce) {
+            BrowserSessionStore.lastAppliedWipeNonce = state.sessionWipeNonce
             GeckoEngineManager.clearAllBrowsingData()
             if (!activeTab.isStartPage) {
                 onReload()
@@ -1402,115 +1456,73 @@ fun BrowserScreen(
         }
     }
 
-    fun runTranslateOverlay(forceRefresh: Boolean = false) {
+    fun toggleTranslateToRussian() {
         val tabId = activeTab.id
         val url = activeTab.url
         if (!isHttpOrHttps(url)) return
         if (translatingTabId == tabId) return
 
-        val cached = translationCache[url]
-        if (!forceRefresh && cached != null && !cached.translatedText.isNullOrBlank()) {
-            translationOverlay = cached
-            translatedTabs[tabId] = true
+        val holder = sessionPool[tabId]?.takeIf { !it.closed.get() } ?: return
+
+        // Turn OFF: restore original text nodes from in-page cache without reloading the page
+        if (translatedTabs[tabId] == true) {
+            coroutineScope.launch {
+                GeckoEngineManager.restoreOriginalTextNodes(holder.session)
+                translatedTabs[tabId] = false
+                onShowMessage(translateRestoredMsg)
+            }
             return
         }
 
-        val initialProviderLabel = GeminiApiClient.providerDisplayLabel(state.settings)
-        val initialTitle = activeTab.title.ifBlank { url }
+        // Turn ON: collect visible DOM Text nodes via TreeWalker, batch-translate via connected AI
+        // provider, and apply translations directly back into the same DOM text nodes
         translatingTabId = tabId
-        translationOverlay = PageTranslationOverlayState(
-            pageUrl = url,
-            pageTitle = initialTitle,
-            providerLabel = initialProviderLabel,
-            isLoading = true
-        )
-
+        onShowMessage(translateInProgressMsg)
         coroutineScope.launch {
             try {
-                val extractedText = extractActivePageText()
-                if (extractedText.isBlank()) {
-                    translationOverlay = PageTranslationOverlayState(
-                        pageUrl = url,
-                        pageTitle = initialTitle,
-                        providerLabel = initialProviderLabel,
-                        isLoading = false,
-                        errorMessage = translateEmptyMsg
-                    )
+                val segments = GeckoEngineManager.collectTranslatableTextNodes(holder.session)
+                if (segments.isEmpty()) {
+                    onShowMessage(translateEmptyMsg)
                     return@launch
                 }
 
-                // 1. Primary path: active AI provider (Pollinations / Gemini / OpenAI-compatible)
-                var finalTranslated: String? = null
-                var usedLabel = initialProviderLabel
-                if (!GeminiApiClient.providerRequiresKey(state.settings)) {
-                    val aiRes = GeminiApiClient.translatePageWithProvider(
-                        settings = state.settings,
-                        pageTitle = initialTitle,
-                        pageText = extractedText
-                    )
-                    if (aiRes is GeminiResult.Success && aiRes.text.isNotBlank()) {
-                        finalTranslated = aiRes.text.trim()
-                    }
-                }
-
-                // 2. Reliable fallback: free segment translator if AI key is missing or provider failed
-                if (finalTranslated.isNullOrBlank()) {
-                    val paragraphs = extractedText
-                        .split(Regex("\\n+"))
-                        .map { it.trim() }
-                        .filter { it.length >= 2 }
-                        .take(90)
-                    val segments = paragraphs.mapIndexed { idx, line ->
-                        TextNodeSegment(index = idx, text = line)
-                    }
-                    val fallbackRes = PageTranslatorEngine.translateSegmentsToRussian(segments, state.settings)
-                    fallbackRes.onSuccess { map ->
-                        if (map.isNotEmpty()) {
-                            finalTranslated = paragraphs.mapIndexed { idx, orig ->
-                                map[idx]?.takeIf { it.isNotBlank() } ?: orig
-                            }.joinToString("\n\n")
-                            usedLabel = "Переводчик (резерв)"
+                var totalApplied = 0
+                val result = PageTranslatorEngine.translateSegmentsToRussian(
+                    segments = segments,
+                    settings = currentSettings,
+                    onBatchReady = { batchMap ->
+                        if (!holder.closed.get()) {
+                            val applied = withContext(Dispatchers.Main) {
+                                GeckoEngineManager.applyTranslatedTextNodes(holder.session, batchMap)
+                            }
+                            totalApplied += applied
                         }
                     }
-                }
+                )
 
-                if (!finalTranslated.isNullOrBlank()) {
-                    val readyState = PageTranslationOverlayState(
-                        pageUrl = url,
-                        pageTitle = initialTitle,
-                        providerLabel = usedLabel,
-                        isLoading = false,
-                        translatedText = finalTranslated
-                    )
-                    translationCache[url] = readyState
-                    translationOverlay = readyState
+                if (result.isSuccess && totalApplied > 0) {
                     translatedTabs[tabId] = true
                     onShowMessage(translateDoneMsg)
                 } else {
-                    translationOverlay = PageTranslationOverlayState(
-                        pageUrl = url,
-                        pageTitle = initialTitle,
-                        providerLabel = initialProviderLabel,
-                        isLoading = false,
-                        errorMessage = translateFailedMsg
-                    )
+                    val fullMap = result.getOrNull().orEmpty()
+                    val fallbackApplied = if (fullMap.isNotEmpty() && !holder.closed.get()) {
+                        GeckoEngineManager.applyTranslatedTextNodes(holder.session, fullMap)
+                    } else {
+                        0
+                    }
+                    if (fallbackApplied > 0) {
+                        translatedTabs[tabId] = true
+                        onShowMessage(translateDoneMsg)
+                    } else {
+                        translatedTabs[tabId] = false
+                        onShowMessage(translateFailedMsg)
+                    }
                 }
             } finally {
                 if (translatingTabId == tabId) {
                     translatingTabId = null
                 }
             }
-        }
-    }
-
-    fun toggleTranslateToRussian() {
-        val tabId = activeTab.id
-        if (translationOverlay != null) {
-            translationOverlay = null
-            translatedTabs[tabId] = false
-            onShowMessage(translateRestoredMsg)
-        } else {
-            runTranslateOverlay(forceRefresh = false)
         }
     }
 
@@ -1583,16 +1595,106 @@ fun BrowserScreen(
         alpha = if (toolbarAlpha <= 0.01f) 0f else (toolbarAlpha * 0.185f).coerceAtMost(0.14f)
     )
 
-    val topOverlayPaddingDp = with(density) { topBarHeightPx.toDp() }
-    val bottomOverlayPaddingDp = with(density) { bottomBarHeightPx.toDp() }
+    val hasTopBar = (!addressBarAtBottom && showBrowserBars) ||
+        (isFindInPageOpen && !activeTab.isStartPage && !isFullscreenContent)
+    val showBottomContainer = showBrowserBars && (addressBarAtBottom || !isAddressBarFocused)
 
-    Box(
+    Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .then(
+                if (!isFullscreenContent) {
+                    Modifier
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                } else {
+                    Modifier
+                }
+            )
     ) {
-        // Layer 1: Full-bleed edge-to-edge content (wallpaper & webpage edges flow beneath translucent bars)
-        Box(modifier = Modifier.fillMaxSize()) {
+        // 1. Top Bar (only rendered above GeckoView when address bar is at top or Find-in-Page is open)
+        if (hasTopBar) {
+            Surface(
+                color = translucentBarBg,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (!addressBarAtBottom) {
+                        AnimatedVisibility(
+                            visible = showBrowserBars,
+                            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
+                        ) {
+                            BrowserTopBar(
+                                addressValue = addressFieldValue,
+                                isFocused = isAddressBarFocused,
+                                isStartPage = activeTab.isStartPage,
+                                isIncognito = activeTab.isIncognito,
+                                isBookmarked = state.isCurrentUrlBookmarked,
+                                isDesktopMode = state.isDesktopMode,
+                                tabCount = state.tabs.size,
+                                searchEngineName = state.settings.searchEngine.displayName,
+                                activeProfile = activeProfile,
+                                onProfileBadgeClick = onOpenProfilesTab,
+                                onAddressChange = { addressFieldValue = it },
+                                onFocusChange = { focused -> isAddressBarFocused = focused },
+                                onSubmit = {
+                                    focusManager.clearFocus()
+                                    isAddressBarFocused = false
+                                    onNavigateInput(addressFieldValue.text)
+                                },
+                                onClearInput = { addressFieldValue = TextFieldValue("") },
+                                onReload = onReload,
+                                onToggleBookmark = onToggleBookmark,
+                                onOpenTabs = onOpenTabsSheet,
+                                onSwipeNextTab = { onSwitchAdjacentTab(1) },
+                                onSwipePrevTab = { onSwitchAdjacentTab(-1) }
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = isFindInPageOpen && !activeTab.isStartPage && !isFullscreenContent,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        FindInPageBar(
+                            query = findQuery,
+                            activeMatchOrdinal = findActiveOrdinal,
+                            totalMatches = findTotalMatches,
+                            onQueryChange = { newQuery ->
+                                findQuery = newQuery
+                                runFindInPage(newQuery, 0)
+                            },
+                            onFindPrev = {
+                                if (findQuery.isNotEmpty()) {
+                                    runFindInPage(findQuery, GeckoSession.FINDER_FIND_BACKWARDS)
+                                }
+                            },
+                            onFindNext = {
+                                if (findQuery.isNotEmpty()) {
+                                    runFindInPage(findQuery, 0)
+                                }
+                            },
+                            onClose = { closeFindInPage() }
+                        )
+                    }
+
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = translucentBorderColor
+                    )
+                }
+            }
+        }
+
+        // 2. Main viewport (strictly constrained between Top Bar and Bottom Bar via weight(1f))
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
             when {
                 activeTab.isStartPage -> {
                     StartPageTableau(
@@ -1612,12 +1714,8 @@ fun BrowserScreen(
                         onRemoveBookmark = onRemoveBookmark,
                         onOpenHistory = onOpenHistorySheet,
                         onOpenProfileSheet = onOpenProfileSheet,
-                        contentPaddingTop = if (showBrowserBars) topOverlayPaddingDp + 12.dp else 14.dp,
-                        contentPaddingBottom = if (showBrowserBars) {
-                            bottomOverlayPaddingDp + 16.dp
-                        } else {
-                            14.dp
-                        }
+                        contentPaddingTop = 14.dp,
+                        contentPaddingBottom = 16.dp
                     )
                 }
 
@@ -1647,17 +1745,27 @@ fun BrowserScreen(
                                     coverUntilFirstPaint(surfaceBgArgb)
                                     attachedGeckoView = this
                                     if (!holder.closed.get()) {
+                                        val prevView = holder.attachedView
+                                        if (prevView != null && prevView !== this && prevView.session === holder.session) {
+                                            runCatching { prevView.releaseSession() }
+                                        }
                                         setSession(holder.session)
+                                        holder.attachedView = this
                                     }
                                 }
                             },
                             update = { view ->
                                 attachedGeckoView = view
                                 if (!holder.closed.get() && view.session !== holder.session) {
+                                    val prevView = holder.attachedView
+                                    if (prevView != null && prevView !== view && prevView.session === holder.session) {
+                                        runCatching { prevView.releaseSession() }
+                                    }
                                     if (view.session != null) {
-                                        view.releaseSession()
+                                        runCatching { view.releaseSession() }
                                     }
                                     view.setSession(holder.session)
+                                    holder.attachedView = view
                                 }
                             },
                             onRelease = { view ->
@@ -1665,6 +1773,9 @@ fun BrowserScreen(
                                     if (view.session != null) {
                                         view.releaseSession()
                                     }
+                                }
+                                if (holder.attachedView === view) {
+                                    holder.attachedView = null
                                 }
                                 if (attachedGeckoView === view) {
                                     attachedGeckoView = null
@@ -1677,152 +1788,47 @@ fun BrowserScreen(
                     }
                 }
             }
-        }
 
-        // Scrim tap catcher while address bar is focused so tapping outside dismisses keyboard & suggestions
-        if (isAddressBarFocused && !isFullscreenContent) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.25f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        focusManager.clearFocus()
-                        isAddressBarFocused = false
-                    }
-            )
-        }
-
-        // Layer 2: Translucent Top Bar (extends behind status bar, 1.dp white alpha 0.12f bottom border)
-        val hasTopContent = (!addressBarAtBottom && showBrowserBars) ||
-            (isFindInPageOpen && !activeTab.isStartPage && !isFullscreenContent) ||
-            (!activeTab.isStartPage && activeTab.isLoading && activeTab.progress in 1..99 && !isFullscreenContent)
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .then(
-                    if (!addressBarAtBottom && isAddressBarFocused) {
-                        Modifier.imePadding()
+            // Loading progress indicator overlaid cleanly on the top edge of GeckoView
+            if (!activeTab.isStartPage && activeTab.isLoading && activeTab.progress in 1..99 && !isFullscreenContent) {
+                LinearProgressIndicator(
+                    progress = { activeTab.progress / 100f },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(2.5.dp),
+                    color = if (activeTab.isIncognito) {
+                        MaterialTheme.colorScheme.tertiary
                     } else {
-                        Modifier
-                    }
-                )
-        ) {
-            if (hasTopContent) {
-                Surface(
-                    color = translucentBarBg,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onSizeChanged { topBarHeightPx = it.height }
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                    ) {
-                        if (!addressBarAtBottom) {
-                            AnimatedVisibility(
-                                visible = showBrowserBars,
-                                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
-                            ) {
-                                BrowserTopBar(
-                                    addressValue = addressFieldValue,
-                                    isFocused = isAddressBarFocused,
-                                    isStartPage = activeTab.isStartPage,
-                                    isIncognito = activeTab.isIncognito,
-                                    isBookmarked = state.isCurrentUrlBookmarked,
-                                    isDesktopMode = state.isDesktopMode,
-                                    tabCount = state.tabs.size,
-                                    searchEngineName = state.settings.searchEngine.displayName,
-                                    activeProfile = activeProfile,
-                                    onProfileBadgeClick = onOpenProfilesTab,
-                                    onAddressChange = { addressFieldValue = it },
-                                    onFocusChange = { focused -> isAddressBarFocused = focused },
-                                    onSubmit = {
-                                        focusManager.clearFocus()
-                                        isAddressBarFocused = false
-                                        onNavigateInput(addressFieldValue.text)
-                                    },
-                                    onClearInput = { addressFieldValue = TextFieldValue("") },
-                                    onReload = onReload,
-                                    onToggleBookmark = onToggleBookmark,
-                                    onOpenTabs = onOpenTabsSheet,
-                                    onSwipeNextTab = { onSwitchAdjacentTab(1) },
-                                    onSwipePrevTab = { onSwitchAdjacentTab(-1) }
-                                )
-                            }
-                        }
-
-                        AnimatedVisibility(
-                            visible = isFindInPageOpen && !activeTab.isStartPage && !isFullscreenContent,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut()
-                        ) {
-                            FindInPageBar(
-                                query = findQuery,
-                                activeMatchOrdinal = findActiveOrdinal,
-                                totalMatches = findTotalMatches,
-                                onQueryChange = { newQuery ->
-                                    findQuery = newQuery
-                                    runFindInPage(newQuery, 0)
-                                },
-                                onFindPrev = {
-                                    if (findQuery.isNotEmpty()) {
-                                        runFindInPage(findQuery, GeckoSession.FINDER_FIND_BACKWARDS)
-                                    }
-                                },
-                                onFindNext = {
-                                    if (findQuery.isNotEmpty()) {
-                                        runFindInPage(findQuery, 0)
-                                    }
-                                },
-                                onClose = { closeFindInPage() }
-                            )
-                        }
-
-                        if (!activeTab.isStartPage && activeTab.isLoading && activeTab.progress in 1..99 && !isFullscreenContent) {
-                            LinearProgressIndicator(
-                                progress = { activeTab.progress / 100f },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(2.5.dp),
-                                color = if (activeTab.isIncognito) {
-                                    MaterialTheme.colorScheme.tertiary
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                                trackColor = Color.Transparent
-                            )
-                        }
-
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = translucentBorderColor
-                        )
-                    }
-                }
-            } else {
-                // Keep status bar height tracked when address bar is at bottom so Start Page avoids notch
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .onSizeChanged { topBarHeightPx = it.height }
+                        MaterialTheme.colorScheme.primary
+                    },
+                    trackColor = Color.Transparent
                 )
             }
 
-            // Suggestions dropdown directly below top address bar (constrained above IME via imePadding)
-            if (!addressBarAtBottom && isAddressBarFocused && !isFullscreenContent) {
+            // Scrim tap catcher while address bar is focused so tapping outside dismisses keyboard & suggestions
+            if (isAddressBarFocused && !isFullscreenContent) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.25f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            focusManager.clearFocus()
+                            isAddressBarFocused = false
+                        }
+                )
+            }
+
+            // Suggestions dropdown overlaid over GeckoView (anchored to top or bottom depending on address bar position)
+            if (isAddressBarFocused && !isFullscreenContent) {
                 AddressSuggestionsPanel(
                     query = addressFieldValue.text,
                     bookmarks = state.bookmarks,
                     history = state.history,
-                    reverseOrder = false,
+                    reverseOrder = addressBarAtBottom,
                     onSelectSuggestion = { chosen ->
                         focusManager.clearFocus()
                         isAddressBarFocused = false
@@ -1835,189 +1841,134 @@ fun BrowserScreen(
                         addressFieldValue = appendQuickUrlToken(addressFieldValue, token)
                     },
                     modifier = Modifier
+                        .align(if (addressBarAtBottom) Alignment.BottomCenter else Alignment.TopCenter)
                         .fillMaxWidth()
+                        .then(if (!addressBarAtBottom) Modifier.imePadding() else Modifier)
                         .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+
+            // Floating Temporary Account Pill (above bottom bar when panel is minimized)
+            if (
+                (activeTempAccount != null || state.isCreatingTempAccount) &&
+                !state.showTempAccountPanel &&
+                !isFullscreenContent &&
+                !isAddressBarFocused
+            ) {
+                TempAccountFloatingPill(
+                    account = activeTempAccount,
+                    messages = state.tempInboxMessages,
+                    isCreating = state.isCreatingTempAccount,
+                    onClick = { onShowTempAccountPanel(true) },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 14.dp, bottom = 14.dp)
                 )
             }
         }
 
-        // Layer 3: Translucent Bottom Bar + IME-pinned Address Bar & Suggestions (ABOVE TextField)
-        val showBottomContainer = showBrowserBars && (addressBarAtBottom || !isAddressBarFocused)
+        // 3. Bottom Bar (below GeckoView, with imePadding() so input bar lifts cleanly above keyboard)
         if (showBottomContainer) {
-            Column(
+            Surface(
+                color = translucentBarBg,
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .then(
-                        if (isAddressBarFocused) {
-                            Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                        } else {
-                            Modifier
-                        }
-                    )
+                    .imePadding()
             ) {
-                // When address bar is at bottom, render suggestions ABOVE the input field inside the same IME-lifted Column
-                if (addressBarAtBottom && isAddressBarFocused) {
-                    AddressSuggestionsPanel(
-                        query = addressFieldValue.text,
-                        bookmarks = state.bookmarks,
-                        history = state.history,
-                        reverseOrder = true,
-                        onSelectSuggestion = { chosen ->
-                            focusManager.clearFocus()
-                            isAddressBarFocused = false
-                            onNavigateInput(chosen)
-                        },
-                        onInsertText = { text ->
-                            addressFieldValue = TextFieldValue(text, TextRange(text.length))
-                        },
-                        onAppendToken = { token ->
-                            addressFieldValue = appendQuickUrlToken(addressFieldValue, token)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .statusBarsPadding()
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = translucentBorderColor
                     )
-                }
 
-                Surface(
-                    color = translucentBarBg,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onSizeChanged {
-                            if (!isAddressBarFocused) {
-                                bottomBarHeightPx = it.height
-                            }
-                        }
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (!isAddressBarFocused) {
-                                    Modifier.navigationBarsPadding()
-                                } else {
-                                    Modifier
-                                }
-                            )
-                    ) {
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = translucentBorderColor
+                    if (addressBarAtBottom) {
+                        BrowserTopBar(
+                            addressValue = addressFieldValue,
+                            isFocused = isAddressBarFocused,
+                            isStartPage = activeTab.isStartPage,
+                            isIncognito = activeTab.isIncognito,
+                            isBookmarked = state.isCurrentUrlBookmarked,
+                            isDesktopMode = state.isDesktopMode,
+                            tabCount = state.tabs.size,
+                            searchEngineName = state.settings.searchEngine.displayName,
+                            activeProfile = activeProfile,
+                            onProfileBadgeClick = onOpenProfilesTab,
+                            onAddressChange = { addressFieldValue = it },
+                            onFocusChange = { focused -> isAddressBarFocused = focused },
+                            onSubmit = {
+                                focusManager.clearFocus()
+                                isAddressBarFocused = false
+                                onNavigateInput(addressFieldValue.text)
+                            },
+                            onClearInput = { addressFieldValue = TextFieldValue("") },
+                            onReload = onReload,
+                            onToggleBookmark = onToggleBookmark,
+                            onOpenTabs = onOpenTabsSheet,
+                            onSwipeNextTab = { onSwitchAdjacentTab(1) },
+                            onSwipePrevTab = { onSwitchAdjacentTab(-1) }
                         )
+                    }
 
+                    if (!isAddressBarFocused) {
                         if (addressBarAtBottom) {
-                            BrowserTopBar(
-                                addressValue = addressFieldValue,
-                                isFocused = isAddressBarFocused,
-                                isStartPage = activeTab.isStartPage,
-                                isIncognito = activeTab.isIncognito,
-                                isBookmarked = state.isCurrentUrlBookmarked,
-                                isDesktopMode = state.isDesktopMode,
-                                tabCount = state.tabs.size,
-                                searchEngineName = state.settings.searchEngine.displayName,
-                                activeProfile = activeProfile,
-                                onProfileBadgeClick = onOpenProfilesTab,
-                                onAddressChange = { addressFieldValue = it },
-                                onFocusChange = { focused -> isAddressBarFocused = focused },
-                                onSubmit = {
-                                    focusManager.clearFocus()
-                                    isAddressBarFocused = false
-                                    onNavigateInput(addressFieldValue.text)
-                                },
-                                onClearInput = { addressFieldValue = TextFieldValue("") },
-                                onReload = onReload,
-                                onToggleBookmark = onToggleBookmark,
-                                onOpenTabs = onOpenTabsSheet,
-                                onSwipeNextTab = { onSwitchAdjacentTab(1) },
-                                onSwipePrevTab = { onSwitchAdjacentTab(-1) }
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = translucentBorderColor
                             )
                         }
-
-                        if (!isAddressBarFocused) {
-                            if (addressBarAtBottom) {
-                                HorizontalDivider(
-                                    thickness = 0.5.dp,
-                                    color = translucentBorderColor
-                                )
-                            }
-                            BrowserToolbar(
-                                toolbarConfig = state.settings.toolbarButtons,
-                                canGoBack = !activeTab.isStartPage && activeTab.canGoBack,
-                                canGoForward = !activeTab.isStartPage && activeTab.canGoForward,
-                                isStartPage = activeTab.isStartPage,
-                                isIncognito = activeTab.isIncognito,
-                                showPageActions = showPageActions,
-                                isBookmarked = state.isCurrentUrlBookmarked,
-                                isDesktopMode = state.isDesktopMode,
-                                isPageTranslated = translatedTabs[activeTab.id] == true,
-                                isPageTranslating = translatingTabId == activeTab.id,
-                                tabCount = state.tabs.size,
-                                aiEnabled = state.settings.aiEnabled,
-                                appLockEnabled = state.settings.appLockEnabled,
-                                hasActiveTempAccount = activeTempAccount != null,
-                                isCreatingTempAccount = state.isCreatingTempAccount,
-                                activeProfile = activeProfile,
-                                onBack = {
-                                    val holder = sessionPool[activeTab.id]
-                                    if (holder != null && !holder.closed.get() && holder.canGoBack) {
-                                        holder.session.goBack()
-                                    }
-                                },
-                                onForward = {
-                                    val holder = sessionPool[activeTab.id]
-                                    if (holder != null && !holder.closed.get() && holder.canGoForward) {
-                                        holder.session.goForward()
-                                    }
-                                },
-                                onHome = onOpenStartPage,
-                                onToggleBookmark = onToggleBookmark,
-                                onOpenAiSheet = { showAiSheet = true },
-                                onHistory = onOpenHistorySheet,
-                                onOpenTabs = onOpenTabsSheet,
-                                onOpenProfileSheet = onOpenProfileSheet,
-                                onOpenProfilesTab = onOpenProfilesTab,
-                                onOpenExtensions = onOpenExtensions,
-                                onOpenSettingsTab = onOpenSettings,
-                                onCreateTempAccount = onCreateTempAccount,
-                                onOpenTempAccountPanel = { onShowTempAccountPanel(true) },
-                                onToggleTranslateRu = { toggleTranslateToRussian() },
-                                onToggleReaderMode = { triggerReaderMode() },
-                                onFindInPage = { isFindInPageOpen = true },
-                                onSharePage = { shareUrl(activeTab.url, activeTab.title) },
-                                onNewTab = onNewTab,
-                                onNewIncognitoTab = onNewIncognitoTab,
-                                onToggleDesktopMode = { onDesktopModeToggle(!state.isDesktopMode) },
-                                onLockApp = onLockApp,
-                                containerColor = Color.Transparent
-                            )
-                        }
+                        BrowserToolbar(
+                            toolbarConfig = state.settings.toolbarButtons,
+                            canGoBack = !activeTab.isStartPage && activeTab.canGoBack,
+                            canGoForward = !activeTab.isStartPage && activeTab.canGoForward,
+                            isStartPage = activeTab.isStartPage,
+                            isIncognito = activeTab.isIncognito,
+                            showPageActions = showPageActions,
+                            isBookmarked = state.isCurrentUrlBookmarked,
+                            isDesktopMode = state.isDesktopMode,
+                            isPageTranslated = translatedTabs[activeTab.id] == true,
+                            isPageTranslating = translatingTabId == activeTab.id,
+                            tabCount = state.tabs.size,
+                            aiEnabled = state.settings.aiEnabled,
+                            appLockEnabled = state.settings.appLockEnabled,
+                            hasActiveTempAccount = activeTempAccount != null,
+                            isCreatingTempAccount = state.isCreatingTempAccount,
+                            activeProfile = activeProfile,
+                            onBack = {
+                                val holder = sessionPool[activeTab.id]
+                                if (holder != null && !holder.closed.get() && holder.canGoBack) {
+                                    holder.session.goBack()
+                                }
+                            },
+                            onForward = {
+                                val holder = sessionPool[activeTab.id]
+                                if (holder != null && !holder.closed.get() && holder.canGoForward) {
+                                    holder.session.goForward()
+                                }
+                            },
+                            onHome = onOpenStartPage,
+                            onToggleBookmark = onToggleBookmark,
+                            onOpenAiSheet = { showAiSheet = true },
+                            onHistory = onOpenHistorySheet,
+                            onOpenTabs = onOpenTabsSheet,
+                            onOpenProfileSheet = onOpenProfileSheet,
+                            onOpenProfilesTab = onOpenProfilesTab,
+                            onOpenExtensions = onOpenExtensions,
+                            onOpenSettingsTab = onOpenSettings,
+                            onCreateTempAccount = onCreateTempAccount,
+                            onOpenTempAccountPanel = { onShowTempAccountPanel(true) },
+                            onToggleTranslateRu = { toggleTranslateToRussian() },
+                            onToggleReaderMode = { triggerReaderMode() },
+                            onFindInPage = { isFindInPageOpen = true },
+                            onSharePage = { shareUrl(activeTab.url, activeTab.title) },
+                            onNewTab = onNewTab,
+                            onNewIncognitoTab = onNewIncognitoTab,
+                            onToggleDesktopMode = { onDesktopModeToggle(!state.isDesktopMode) },
+                            onLockApp = onLockApp,
+                            containerColor = Color.Transparent
+                        )
                     }
                 }
             }
-        }
-
-        // Layer 4: Floating Temporary Account Pill (above bottom bar when panel is minimized)
-        if (
-            (activeTempAccount != null || state.isCreatingTempAccount) &&
-            !state.showTempAccountPanel &&
-            !isFullscreenContent &&
-            !isAddressBarFocused
-        ) {
-            TempAccountFloatingPill(
-                account = activeTempAccount,
-                messages = state.tempInboxMessages,
-                isCreating = state.isCreatingTempAccount,
-                onClick = { onShowTempAccountPanel(true) },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(
-                        end = 14.dp,
-                        bottom = bottomOverlayPaddingDp + 14.dp
-                    )
-            )
         }
     }
 
@@ -2063,19 +2014,6 @@ fun BrowserScreen(
             onOpenImageNewTab = { url -> onOpenNewTabWithUrl(url) },
             onShare = { url -> shareUrl(url) },
             onDismiss = { contextMenuTarget = null }
-        )
-    }
-
-    val activeTranslationOverlay = translationOverlay
-    if (activeTranslationOverlay != null) {
-        TranslatedPageOverlayDialog(
-            overlayState = activeTranslationOverlay,
-            onRetry = { runTranslateOverlay(forceRefresh = true) },
-            onCopied = { onShowMessage(copiedTranslationMsg) },
-            onDismiss = {
-                translationOverlay = null
-                translatedTabs[activeTab.id] = false
-            }
         )
     }
 

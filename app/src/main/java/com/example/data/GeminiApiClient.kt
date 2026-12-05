@@ -187,6 +187,48 @@ object GeminiApiClient {
         )
     }
 
+    /**
+     * Translates a batch of DOM text-node strings into Russian using the currently connected AI
+     * provider (Pollinations, Gemini, or OpenAI-compatible). Returns a list matching [batch].size,
+     * or null if the provider is unconfigured, failed, or returned malformed output.
+     */
+    suspend fun translateBatchWithProvider(
+        settings: BrowserSettings,
+        batch: List<String>
+    ): List<String>? {
+        if (batch.isEmpty()) return emptyList()
+        if (providerRequiresKey(settings)) return null
+        val inputArray = JSONArray().apply { batch.forEach { put(it) } }
+        val prompt = buildString {
+            appendLine("Переведи каждый элемент JSON-массива на естественный, грамотный русский язык.")
+            appendLine("Верни ТОЛЬКО валидный JSON-массив строк ровно той же длины (${batch.size}), в том же порядке, без комментариев и markdown.")
+            appendLine("Если строка уже на русском языке, имя бренда или технический код — оставь её без изменений.")
+            append(inputArray.toString())
+        }
+        val result = dispatchWithProvider(
+            settings = settings,
+            systemPrompt = "Ты — точный движок перевода веб-интерфейсов на русский язык. Отвечай строго валидным JSON-массивом строк той же длины.",
+            history = emptyList(),
+            userPrompt = prompt
+        )
+        val raw = (result as? GeminiResult.Success)?.text?.trim() ?: return null
+        val cleaned = raw
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val jsonSlice = run {
+            val start = cleaned.indexOf('[')
+            val end = cleaned.lastIndexOf(']')
+            if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+        }
+        return runCatching {
+            val arr = JSONArray(jsonSlice)
+            if (arr.length() != batch.size) return@runCatching null
+            List(arr.length()) { idx -> arr.optString(idx, batch[idx]).ifBlank { batch[idx] } }
+        }.getOrNull()
+    }
+
     suspend fun askAboutPageWithProvider(
         settings: BrowserSettings,
         pageTitle: String,

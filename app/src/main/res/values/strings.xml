@@ -547,4 +547,17 @@
     <string name="settings_ext_url_dialog_invalid">Введите корректную ссылку на addons.mozilla.org или .xpi файл</string>
     <string name="settings_ext_options_cd">Настройки расширения</string>
     <string name="settings_ext_no_options_page">У этого расширения нет страницы настроек</string>
+
+    <!-- GitHub Releases Self-Update -->
+    <string name="settings_check_updates_btn">Проверить обновления</string>
+    <string name="settings_checking_updates">Проверяем обновления…</string>
+    <string name="update_up_to_date">Установлена актуальная версия %1$s</string>
+    <string name="update_check_failed">Не удалось проверить обновления: %1$s</string>
+    <string name="update_dialog_title">Доступна новая сборка %1$s</string>
+    <string name="update_dialog_version_compare">Текущая: %1$s  →  Новая: %2$s</string>
+    <string name="update_dialog_downloading">Загрузка обновления…</string>
+    <string name="update_dialog_action_update">Обновить</string>
+    <string name="update_dialog_action_later">Позже</string>
+    <string name="update_dialog_action_cancel">Отмена</string>
+    <string name="update_install_failed">Не удалось запустить установщик: %1$s</string>
 </resources>
