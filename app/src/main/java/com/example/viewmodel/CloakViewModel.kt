@@ -80,6 +80,7 @@ data class CloakUiState(
     val sessionWipeNonce: Long = 0L,
     val incognitoCleanupNonce: Long = 0L,
     val profileSyncNonce: Long = 0L,
+    val profileSwitchNonce: Long = 0L,
     val showProfileSheet: Boolean = false,
     val showTabsSheet: Boolean = false,
     val showHistorySheet: Boolean = false,
@@ -606,11 +607,83 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                 tempInboxError = null,
                 settings = syncedSettings,
                 profileSyncNonce = state.profileSyncNonce + 1L,
+                profileSwitchNonce = state.profileSwitchNonce + 1L,
                 snackbarMessage = "Создан контейнер: ${newProfile.locale.flag} ${newProfile.label} (${newProfile.browserFamily.displayName})"
             )
         }
         persistProfiles()
         viewModelScope.launch { profileStore.saveSettings(syncedSettings) }
+    }
+
+    /**
+     * Immediately creates and activates a brand-new isolated container profile matching the
+     * current outbound IP geolocation (country, locale, timezone) with a fresh UUID contextId.
+     * Falls back seamlessly to cached geo or selected country if IP detection is offline.
+     */
+    fun createAndActivateNewProfileByIp(onComplete: () -> Unit = {}) {
+        if (_uiState.value.isDetectingIp) return
+        _uiState.update { it.copy(isDetectingIp = true) }
+        viewModelScope.launch {
+            try {
+                val geoResult = IpGeoService.fetchCurrentGeo()
+                val snapshot = _uiState.value
+                val currentSettings = snapshot.settings
+                val resolvedGeo = geoResult.getOrNull() ?: snapshot.liveConnectionGeo
+                val baseProfile = if (resolvedGeo != null) {
+                    AndroidProfileGenerator.generateForGeo(
+                        geo = resolvedGeo,
+                        existing = null,
+                        deviceCategoryFilter = snapshot.selectedDeviceCategoryFilter,
+                        browserFilter = snapshot.selectedBrowserFilter
+                    )
+                } else {
+                    AndroidProfileGenerator.generate(
+                        countryCode = snapshot.selectedCountryCode,
+                        deviceCategoryFilter = snapshot.selectedDeviceCategoryFilter,
+                        browserFilter = snapshot.selectedBrowserFilter
+                    )
+                }
+                val newProfile = baseProfile.copy(
+                    layers = baseProfile.layers.copy(
+                        webRtcProtection = currentSettings.defaultWebRtcProtection
+                    )
+                )
+                val syncedSettings = currentSettings.copy(desktopMode = newProfile.isDesktop)
+                GeckoEngineManager.applyProfileEnvironment(syncedSettings, newProfile)
+                GeckoEngineManager.updatePrivacyConfigForNextLaunch(
+                    getApplication(),
+                    newProfile,
+                    syncedSettings.defaultWebRtcProtection
+                )
+                ProxyHelper.applyProfileProxy(newProfile.proxyAddress)
+
+                _uiState.update { state ->
+                    val updated = listOf(newProfile) + state.profiles.take(39)
+                    val ipSuffix = resolvedGeo?.ip?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    state.copy(
+                        profiles = updated,
+                        activeProfileId = newProfile.id,
+                        selectedCountryCode = newProfile.locale.countryCode,
+                        activeTempAccountId = null,
+                        showTempAccountPanel = false,
+                        tempInboxMessages = emptyList(),
+                        tempInboxError = null,
+                        settings = syncedSettings,
+                        isDetectingIp = false,
+                        liveConnectionGeo = resolvedGeo ?: state.liveConnectionGeo,
+                        connectionIpError = null,
+                        profileSyncNonce = state.profileSyncNonce + 1L,
+                        profileSwitchNonce = state.profileSwitchNonce + 1L,
+                        snackbarMessage = "Новый контейнер: ${newProfile.locale.flag} ${newProfile.label}$ipSuffix • ${newProfile.locale.timezone}"
+                    )
+                }
+                persistProfiles()
+                profileStore.saveSettings(syncedSettings)
+            } finally {
+                _uiState.update { it.copy(isDetectingIp = false) }
+                onComplete()
+            }
+        }
     }
 
     /**
@@ -659,6 +732,7 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                 activeTabId = newTab.id,
                 showTabsSheet = false,
                 profileSyncNonce = state.profileSyncNonce + 1L,
+                profileSwitchNonce = state.profileSwitchNonce + 1L,
                 snackbarMessage = "Открыто в новом контейнере: ${newProfile.locale.flag} ${newProfile.label}"
             )
         }
@@ -671,7 +745,7 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         val syncedSettings = _uiState.value.settings.copy(desktopMode = target.isDesktop)
         // GeckoView isolates cookies, cache and localStorage per profile via contextId(profile.id),
         // so switching profiles preserves every container cleanly without wiping other profiles.
-        GeckoEngineManager.syncRuntimeSettings(syncedSettings, target)
+        GeckoEngineManager.applyProfileEnvironment(syncedSettings, target)
         GeckoEngineManager.updatePrivacyConfigForNextLaunch(
             getApplication(),
             target,
@@ -688,6 +762,7 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                 tempInboxError = null,
                 settings = syncedSettings,
                 profileSyncNonce = state.profileSyncNonce + 1L,
+                profileSwitchNonce = state.profileSwitchNonce + 1L,
                 snackbarMessage = "Активен контейнер: ${target.locale.flag} ${target.label} (${target.browserFamily.displayName})"
             )
         }
@@ -754,6 +829,7 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                         tempInboxMessages = emptyList(),
                         tempInboxError = null,
                         profileSyncNonce = state.profileSyncNonce + 1L,
+                        profileSwitchNonce = state.profileSwitchNonce + 1L,
                         snackbarMessage = "Создан временный аккаунт и контейнер: ${session.email}"
                     )
                 }
@@ -814,6 +890,7 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                 tempInboxError = null,
                 settings = syncedSettings,
                 profileSyncNonce = state.profileSyncNonce + 1L,
+                profileSwitchNonce = state.profileSwitchNonce + 1L,
                 snackbarMessage = "Контейнер аккаунта активен: ${account.email}"
             )
         }
@@ -973,6 +1050,7 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                 profiles = updated,
                 settings = syncedSettings,
                 profileSyncNonce = state.profileSyncNonce + 1L,
+                profileSwitchNonce = if (isActive) state.profileSwitchNonce + 1L else state.profileSwitchNonce,
                 snackbarMessage = "Профиль обновлён: ${regenerated.label} (${regenerated.browserFamily.displayName})"
             )
         }
@@ -1032,7 +1110,8 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                 profiles = remaining,
                 activeProfileId = nextActiveId,
                 settings = syncedSettings,
-                profileSyncNonce = state.profileSyncNonce + 1L
+                profileSyncNonce = state.profileSyncNonce + 1L,
+                profileSwitchNonce = if (activeChanged) state.profileSwitchNonce + 1L else state.profileSwitchNonce
             )
         }
         persistProfiles()
@@ -1072,6 +1151,7 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                         liveConnectionGeo = geo,
                         connectionIpError = null,
                         profileSyncNonce = state.profileSyncNonce + 1L,
+                        profileSwitchNonce = state.profileSwitchNonce + 1L,
                         snackbarMessage = "Профиль синхронизирован: ${synced.locale.flag} ${synced.locale.countryName} (${geo.ip}) • ${synced.locale.timezone}"
                     )
                 }
@@ -1268,6 +1348,7 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
                         bookmarks = nextBookmarks,
                         settings = backup.settings,
                         profileSyncNonce = state.profileSyncNonce + 1L,
+                        profileSwitchNonce = state.profileSwitchNonce + 1L,
                         snackbarMessage = "Резервная копия импортирована (профилей: ${nextProfiles.size}, закладок: ${nextBookmarks.size})"
                     )
                 }

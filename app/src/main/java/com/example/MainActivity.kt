@@ -800,6 +800,10 @@ private fun CloakWebApp(
                     onOpenHistorySheet = { viewModel.setShowHistorySheet(true) },
                     onOpenProfileSheet = { viewModel.setShowProfileSheet(true) },
                     onOpenProfilesTab = { navController.navigateTopLevel(ROUTE_PROFILES) },
+                    onActivateProfile = viewModel::activateProfile,
+                    onCreateNewProfileByIp = { onComplete ->
+                        viewModel.createAndActivateNewProfileByIp(onComplete)
+                    },
                     onOpenExtensions = {
                         settingsInitialCategory = SettingsCategory.EXTENSIONS
                         viewModel.refreshInstalledExtensions()

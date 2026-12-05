@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.net.Uri
+import android.system.Os
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -17,6 +18,7 @@ import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 import java.io.File
 import java.util.Collections
+import java.util.TimeZone
 import java.util.UUID
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -34,6 +36,10 @@ object GeckoEngineManager {
     internal const val EXTRACTOR_EXTENSION_ID = "cloakweb-extractor@cloakweb.local"
     private const val EXTRACTOR_NATIVE_APP = "cloakweb_extractor"
 
+    private const val TRANSLATOR_EXTENSION_URI = "resource://android/assets/translator/"
+    internal const val TRANSLATOR_EXTENSION_ID = "cloakweb-translator@cloakweb.local"
+    private const val TRANSLATOR_NATIVE_APP = "cloakweb_translator"
+
     private val GOOGLE_AUTH_HOSTS = setOf(
         "accounts.google.com",
         "googleusercontent.com",
@@ -50,6 +56,9 @@ object GeckoEngineManager {
 
     @Volatile
     private var extractorExtension: WebExtension? = null
+
+    @Volatile
+    private var translatorExtension: WebExtension? = null
 
     @Volatile
     private var activityDelegate: GeckoRuntime.ActivityDelegate? = null
@@ -94,9 +103,16 @@ object GeckoEngineManager {
     private val pendingExtractions = ConcurrentHashMap<String, CompletableDeferred<String>>()
     private val pendingFormActions = ConcurrentHashMap<String, CompletableDeferred<Int>>()
     private val pendingCookieExtractions = ConcurrentHashMap<String, CompletableDeferred<Pair<String, String>>>()
-    private val pendingTranslateNodes = ConcurrentHashMap<String, CompletableDeferred<String>>()
-    private val pendingTranslateApply = ConcurrentHashMap<String, CompletableDeferred<Int>>()
-    private val pendingTranslateRestore = ConcurrentHashMap<String, CompletableDeferred<Int>>()
+
+    private val translatorAttachedSessions = Collections.synchronizedSet(
+        Collections.newSetFromMap(WeakHashMap<GeckoSession, Boolean>())
+    )
+    private val translatorSessionPorts = Collections.synchronizedMap(
+        WeakHashMap<GeckoSession, WebExtension.Port>()
+    )
+    private val pendingTranslatorExtract = ConcurrentHashMap<GeckoSession, CompletableDeferred<List<TextNodeSegment>>>()
+    private val pendingTranslatorApply = ConcurrentHashMap<GeckoSession, CompletableDeferred<Int>>()
+    private val pendingTranslatorRestore = ConcurrentHashMap<GeckoSession, CompletableDeferred<Int>>()
 
     @Synchronized
     fun getOrCreateRuntime(
@@ -143,8 +159,9 @@ object GeckoEngineManager {
         if (configFile != null && configFile.exists()) {
             runtimeSettingsBuilder.configFilePath(configFile.absolutePath)
         }
-        activeProfile?.locale?.language?.takeIf { it.isNotBlank() }?.let { lang ->
-            runtimeSettingsBuilder.locales(arrayOf(lang))
+        applyProfileTimezone(activeProfile)
+        resolveProfileLocales(activeProfile)?.let { locales ->
+            runtimeSettingsBuilder.locales(locales)
         }
 
         val created = GeckoRuntime.create(appContext, runtimeSettingsBuilder.build())
@@ -155,6 +172,7 @@ object GeckoEngineManager {
         runtime = created
         lastConfigSignature = buildRuntimeSignature(settings, activeProfile)
         installBuiltInTextExtractor(created)
+        installBuiltInTranslator(created)
         return created
     }
 
@@ -229,6 +247,109 @@ object GeckoEngineManager {
         }
     }
 
+    private fun installBuiltInTranslator(rt: GeckoRuntime) {
+        runCatching {
+            rt.webExtensionController
+                .installBuiltIn(TRANSLATOR_EXTENSION_URI)
+                .accept(
+                    { ext ->
+                        if (ext != null) {
+                            translatorExtension = ext
+                            val snapshot = synchronized(translatorAttachedSessions) { translatorAttachedSessions.toList() }
+                            snapshot.forEach { session ->
+                                bindTranslatorDelegateToSession(session, ext)
+                            }
+                        }
+                    },
+                    { _ ->
+                        // Fallback to ensureBuiltIn with ID if installBuiltIn was already called
+                        rt.webExtensionController
+                            .ensureBuiltIn(TRANSLATOR_EXTENSION_URI, TRANSLATOR_EXTENSION_ID)
+                            .accept { ext ->
+                                if (ext != null) {
+                                    translatorExtension = ext
+                                    val snapshot = synchronized(translatorAttachedSessions) { translatorAttachedSessions.toList() }
+                                    snapshot.forEach { session ->
+                                        bindTranslatorDelegateToSession(session, ext)
+                                    }
+                                }
+                            }
+                    }
+                )
+        }
+    }
+
+    fun attachTranslator(session: GeckoSession) {
+        translatorAttachedSessions.add(session)
+        translatorExtension?.let { ext ->
+            bindTranslatorDelegateToSession(session, ext)
+        }
+    }
+
+    fun detachTranslator(session: GeckoSession) {
+        translatorAttachedSessions.remove(session)
+        translatorSessionPorts.remove(session)
+        pendingTranslatorExtract.remove(session)?.cancel()
+        pendingTranslatorApply.remove(session)?.cancel()
+        pendingTranslatorRestore.remove(session)?.cancel()
+    }
+
+    private fun bindTranslatorDelegateToSession(session: GeckoSession, ext: WebExtension) {
+        runCatching {
+            session.webExtensionController.setMessageDelegate(
+                ext,
+                object : WebExtension.MessageDelegate {
+                    override fun onConnect(port: WebExtension.Port) {
+                        translatorSessionPorts[session] = port
+                        port.setDelegate(object : WebExtension.PortDelegate {
+                            override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                                val json = message as? JSONObject ?: return
+                                when (json.optString("action")) {
+                                    "extracted" -> {
+                                        val items = json.optJSONArray("items")
+                                        val list = mutableListOf<TextNodeSegment>()
+                                        if (items != null) {
+                                            for (i in 0 until items.length()) {
+                                                val obj = items.optJSONObject(i) ?: continue
+                                                val idx = if (obj.has("index")) {
+                                                    obj.optInt("index", -1)
+                                                } else {
+                                                    obj.optInt("id", -1)
+                                                }
+                                                val text = obj.optString("text", "").trim()
+                                                if (idx >= 0 && text.isNotBlank()) {
+                                                    list.add(TextNodeSegment(index = idx, text = text))
+                                                }
+                                            }
+                                        }
+                                        pendingTranslatorExtract.remove(session)?.complete(list)
+                                    }
+
+                                    "applied" -> {
+                                        val count = json.optInt("count", 0)
+                                        pendingTranslatorApply.remove(session)?.complete(count)
+                                    }
+
+                                    "restored" -> {
+                                        val count = json.optInt("count", 0)
+                                        pendingTranslatorRestore.remove(session)?.complete(count)
+                                    }
+                                }
+                            }
+
+                            override fun onDisconnect(port: WebExtension.Port) {
+                                if (translatorSessionPorts[session] === port) {
+                                    translatorSessionPorts.remove(session)
+                                }
+                            }
+                        })
+                    }
+                },
+                TRANSLATOR_NATIVE_APP
+            )
+        }
+    }
+
     fun attachTextExtractor(session: GeckoSession) {
         attachedSessions.add(session)
         extractorExtension?.let { ext ->
@@ -278,24 +399,6 @@ object GeckoEngineManager {
                                         val host = json.optString("host", "").trim().lowercase()
                                         val cookie = json.optString("cookie", "").trim()
                                         pendingCookieExtractions.remove(reqId)?.complete(host to cookie)
-                                    }
-
-                                    "translate_nodes_result" -> {
-                                        val reqId = json.optString("requestId", "")
-                                        val segmentsJson = json.optString("segmentsJson", "[]")
-                                        pendingTranslateNodes.remove(reqId)?.complete(segmentsJson)
-                                    }
-
-                                    "translate_apply_result" -> {
-                                        val reqId = json.optString("requestId", "")
-                                        val appliedCount = json.optInt("appliedCount", 0)
-                                        pendingTranslateApply.remove(reqId)?.complete(appliedCount)
-                                    }
-
-                                    "translate_restore_result" -> {
-                                        val reqId = json.optString("requestId", "")
-                                        val restoredCount = json.optInt("restoredCount", 0)
-                                        pendingTranslateRestore.remove(reqId)?.complete(restoredCount)
                                     }
                                 }
                             }
@@ -437,95 +540,117 @@ object GeckoEngineManager {
         }
     }
 
+    private suspend fun awaitTranslatorPort(session: GeckoSession, waitTimeoutMs: Long = 2_000L): WebExtension.Port? {
+        translatorSessionPorts[session]?.let { return it }
+        translatorExtension?.let { ext ->
+            bindTranslatorDelegateToSession(session, ext)
+        }
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < waitTimeoutMs) {
+            translatorSessionPorts[session]?.let { return it }
+            kotlinx.coroutines.delay(80L)
+        }
+        return translatorSessionPorts[session]
+    }
+
     /**
-     * Walks visible DOM Text nodes in [session] via `document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)`,
-     * caches their original text inside the page, and returns the segments for batch translation.
+     * Extracts visible DOM Text nodes from [session] via the dedicated CloakWeb Translator extension
+     * sending { action: "extract" } over NativeMessaging.
      */
-    suspend fun collectTranslatableTextNodes(
+    suspend fun extractTranslatableNodes(
         session: GeckoSession,
-        timeoutMs: Long = 3_000L
+        timeoutMs: Long = 4_000L
     ): List<TextNodeSegment> {
-        val port = sessionPorts[session] ?: return emptyList()
-        val reqId = UUID.randomUUID().toString()
-        val deferred = CompletableDeferred<String>()
-        pendingTranslateNodes[reqId] = deferred
+        val port = awaitTranslatorPort(session) ?: return emptyList()
+        val deferred = CompletableDeferred<List<TextNodeSegment>>()
+        pendingTranslatorExtract[session] = deferred
         return try {
             val payload = JSONObject().apply {
-                put("type", "translate_collect")
-                put("requestId", reqId)
+                put("action", "extract")
             }
             runCatching { port.postMessage(payload) }.onFailure {
-                pendingTranslateNodes.remove(reqId)
+                pendingTranslatorExtract.remove(session)
                 return emptyList()
             }
-            val rawJson = withTimeoutOrNull(timeoutMs) { deferred.await() }.orEmpty()
-            PageTranslatorEngine.parseExtractedSegments(rawJson)
+            withTimeoutOrNull(timeoutMs) { deferred.await() } ?: emptyList()
         } finally {
-            pendingTranslateNodes.remove(reqId)
+            pendingTranslatorExtract.remove(session)
         }
     }
 
     /**
-     * Replaces cached DOM Text nodes in [session] with translated Russian strings in-place without
-     * mutating HTML tags or reloading the page.
+     * Applies translated text strings back to corresponding DOM Text nodes in [session] via
+     * sending { action: "apply", translations } over NativeMessaging.
      */
-    suspend fun applyTranslatedTextNodes(
+    suspend fun applyTranslationsToSession(
         session: GeckoSession,
         translations: Map<Int, String>,
-        timeoutMs: Long = 3_000L
+        timeoutMs: Long = 4_000L
     ): Int {
         if (translations.isEmpty()) return 0
-        val port = sessionPorts[session] ?: return 0
-        val reqId = UUID.randomUUID().toString()
+        val port = awaitTranslatorPort(session) ?: return 0
         val deferred = CompletableDeferred<Int>()
-        pendingTranslateApply[reqId] = deferred
+        pendingTranslatorApply[session] = deferred
         return try {
-            val mapJson = JSONObject().apply {
+            val transObj = JSONObject().apply {
                 translations.forEach { (idx, translated) ->
                     put(idx.toString(), translated)
                 }
-            }.toString()
+            }
             val payload = JSONObject().apply {
-                put("type", "translate_apply")
-                put("requestId", reqId)
-                put("translationsJson", mapJson)
+                put("action", "apply")
+                put("translations", transObj)
             }
             runCatching { port.postMessage(payload) }.onFailure {
-                pendingTranslateApply.remove(reqId)
+                pendingTranslatorApply.remove(session)
                 return 0
             }
             withTimeoutOrNull(timeoutMs) { deferred.await() } ?: 0
         } finally {
-            pendingTranslateApply.remove(reqId)
+            pendingTranslatorApply.remove(session)
         }
     }
 
     /**
-     * Restores all previously translated DOM Text nodes in [session] from the in-page cache
-     * without reloading the page.
+     * Restores all translated DOM Text nodes in [session] to their original text via
+     * sending { action: "restore" } over NativeMessaging.
      */
-    suspend fun restoreOriginalTextNodes(
+    suspend fun restoreSessionOriginalText(
         session: GeckoSession,
-        timeoutMs: Long = 2_500L
+        timeoutMs: Long = 3_000L
     ): Int {
-        val port = sessionPorts[session] ?: return 0
-        val reqId = UUID.randomUUID().toString()
+        val port = awaitTranslatorPort(session) ?: return 0
         val deferred = CompletableDeferred<Int>()
-        pendingTranslateRestore[reqId] = deferred
+        pendingTranslatorRestore[session] = deferred
         return try {
             val payload = JSONObject().apply {
-                put("type", "translate_restore")
-                put("requestId", reqId)
+                put("action", "restore")
             }
             runCatching { port.postMessage(payload) }.onFailure {
-                pendingTranslateRestore.remove(reqId)
+                pendingTranslatorRestore.remove(session)
                 return 0
             }
             withTimeoutOrNull(timeoutMs) { deferred.await() } ?: 0
         } finally {
-            pendingTranslateRestore.remove(reqId)
+            pendingTranslatorRestore.remove(session)
         }
     }
+
+    suspend fun collectTranslatableTextNodes(
+        session: GeckoSession,
+        timeoutMs: Long = 4_000L
+    ): List<TextNodeSegment> = extractTranslatableNodes(session, timeoutMs)
+
+    suspend fun applyTranslatedTextNodes(
+        session: GeckoSession,
+        translations: Map<Int, String>,
+        timeoutMs: Long = 4_000L
+    ): Int = applyTranslationsToSession(session, translations, timeoutMs)
+
+    suspend fun restoreOriginalTextNodes(
+        session: GeckoSession,
+        timeoutMs: Long = 3_000L
+    ): Int = restoreSessionOriginalText(session, timeoutMs)
 
     fun getRuntimeOrNull(): GeckoRuntime? = runtime
 
@@ -567,15 +692,34 @@ object GeckoEngineManager {
                     resolveCookieBehavior(settings)
                 }
             )
-            activeProfile?.locale?.language?.takeIf { it.isNotBlank() }?.let { lang ->
-                rtSettings.locales = arrayOf(lang)
+            applyProfileTimezone(activeProfile)
+            resolveProfileLocales(activeProfile)?.let { locales ->
+                rtSettings.locales = locales
             }
         }
     }
 
     /**
+     * Applies the active profile's timezone and locale list to the Gecko runtime environment.
+     */
+    fun applyProfileEnvironment(
+        settings: BrowserSettings,
+        profile: DeviceProfile
+    ) {
+        applyProfileTimezone(profile)
+        runtime?.let { rt ->
+            runCatching {
+                resolveProfileLocales(profile)?.let { locales ->
+                    rt.settings.locales = locales
+                }
+            }
+            syncRuntimeSettings(rt, settings, profile)
+        }
+    }
+
+    /**
      * Creates a new [GeckoSession] isolated to [profile]'s container via [GeckoSessionSettings.Builder.contextId],
-     * with native desktop/mobile User-Agent mode, viewport mode, and tracking protection.
+     * with native desktop/mobile User-Agent mode, viewport mode, timezone/locale, and tracking protection.
      */
     fun createSession(
         profile: DeviceProfile,
@@ -583,6 +727,7 @@ object GeckoEngineManager {
         isIncognito: Boolean,
         settings: BrowserSettings
     ): GeckoSession {
+        applyProfileEnvironment(settings, profile)
         val effectiveDesktop = DeepMaskingScriptBuilder.isEffectiveDesktop(profile, isDesktopMode)
         val uaOverride = if (profile.layers.navigatorAndLocale || effectiveDesktop != profile.isDesktop) {
             DeepMaskingScriptBuilder.effectiveUserAgent(profile, effectiveDesktop)
@@ -800,6 +945,25 @@ object GeckoEngineManager {
             ContentBlocking.CookieBehavior.ACCEPT_ALL
         }
 
+    private fun resolveProfileLocales(profile: DeviceProfile?): Array<String>? {
+        val locale = profile?.locale ?: return null
+        val list = locale.languages.filter { it.isNotBlank() }.ifEmpty {
+            listOfNotNull(locale.language.takeIf { it.isNotBlank() })
+        }
+        return if (list.isEmpty()) null else list.toTypedArray()
+    }
+
+    private fun applyProfileTimezone(profile: DeviceProfile?) {
+        val tzId = profile?.locale?.timezone?.trim().orEmpty()
+        if (tzId.isBlank()) return
+        runCatching {
+            Os.setenv("TZ", tzId, true)
+        }
+        runCatching {
+            TimeZone.setDefault(TimeZone.getTimeZone(tzId))
+        }
+    }
+
     private fun buildRuntimeSignature(
         settings: BrowserSettings,
         activeProfile: DeviceProfile?
@@ -810,7 +974,9 @@ object GeckoEngineManager {
         settings.javaScriptEnabled,
         settings.textZoomPercent,
         googleAuthCookieBypassActive,
-        activeProfile?.locale?.language.orEmpty()
+        activeProfile?.locale?.language.orEmpty(),
+        activeProfile?.locale?.languages?.joinToString(",").orEmpty(),
+        activeProfile?.locale?.timezone.orEmpty()
     ).joinToString("|")
 
     private fun writePrivacyConfigFile(

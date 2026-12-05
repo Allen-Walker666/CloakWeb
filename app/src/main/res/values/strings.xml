@@ -561,4 +561,12 @@
     <string name="update_dialog_action_later">Позже</string>
     <string name="update_dialog_action_cancel">Отмена</string>
     <string name="update_install_failed">Не удалось запустить установщик: %1$s</string>
+
+    <!-- Quick Profile Switcher Sheet -->
+    <string name="quick_profile_sheet_title">Контейнеры профилей</string>
+    <string name="quick_profile_new_by_ip">+ Новый профиль (по IP)</string>
+    <string name="quick_profile_creating_by_ip">Определяем IP и создаём контейнер…</string>
+    <string name="quick_profile_active_badge">Активен</string>
+    <string name="quick_profile_all_settings">Все настройки профилей</string>
+    <string name="quick_profile_close_cd">Закрыть выбор профиля</string>
 </resources>

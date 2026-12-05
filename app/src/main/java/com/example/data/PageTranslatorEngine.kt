@@ -216,14 +216,15 @@ object PageTranslatorEngine {
         coroutineScope {
             val deferred = batches.map { batch ->
                 async {
-                    val aiResult = if (!GeminiApiClient.providerRequiresKey(settings)) {
+                    val aiResult = if (settings.aiEnabled && !GeminiApiClient.providerRequiresKey(settings)) {
                         GeminiApiClient.translateBatchWithProvider(settings, batch)
+                    } else if (settings.aiEnabled && settings.geminiApiKey.isNotBlank()) {
+                        translateBatchViaGeminiIfConfigured(batch, settings)
                     } else {
                         null
                     }
                     val result = aiResult
                         ?: translateBatchViaTranslateEndpoint(batch)
-                        ?: translateBatchViaGeminiIfConfigured(batch, settings)
 
                     if (result != null && result.size == batch.size) {
                         anySuccess.set(true)

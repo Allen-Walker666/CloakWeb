@@ -86,6 +86,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 private class TabGeckoHolder(
     val session: GeckoSession,
     val profileId: String,
+    val profileSwitchNonce: Long = 0L,
     val isIncognito: Boolean,
     val closed: AtomicBoolean = AtomicBoolean(false),
     var currentUrl: String = "",
@@ -98,6 +99,8 @@ private class TabGeckoHolder(
     var lastRequestedUrl: String = "",
     var lastLoadedReloadNonce: Long = -1L,
     var lastAppliedSettingsSignature: String = "",
+    var requiresForcedContainerReload: Boolean = false,
+    var pendingForcedLoadUrl: String? = null,
     var isGoogleAuth: Boolean = false,
     var attachedView: GeckoView? = null
 ) {
@@ -178,6 +181,8 @@ fun BrowserScreen(
     onOpenHistorySheet: () -> Unit,
     onOpenProfileSheet: () -> Unit,
     onOpenProfilesTab: () -> Unit,
+    onActivateProfile: (String) -> Unit = {},
+    onCreateNewProfileByIp: (() -> Unit) -> Unit = {},
     onOpenExtensions: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onInstallXpiUrl: (String) -> Unit = {},
@@ -227,6 +232,7 @@ fun BrowserScreen(
     var editingBookmark by remember { mutableStateOf<BookmarkItem?>(null) }
     var contextMenuTarget by remember { mutableStateOf<WebContextTarget?>(null) }
     var showAiSheet by remember { mutableStateOf(false) }
+    var showQuickProfileSheet by remember { mutableStateOf(false) }
     var pendingPrompt by remember { mutableStateOf<PendingGeckoPrompt?>(null) }
     var activePopup by remember { mutableStateOf<PopupGeckoHolder?>(null) }
 
@@ -342,6 +348,7 @@ fun BrowserScreen(
         if (holder.closed.compareAndSet(false, true)) {
             runCatching {
                 GeckoEngineManager.detachTextExtractor(holder.session)
+                GeckoEngineManager.detachTranslator(holder.session)
                 holder.attachedView?.let { holderView ->
                     if (holderView.session === holder.session) {
                         holderView.releaseSession()
@@ -1121,25 +1128,41 @@ fun BrowserScreen(
     fun getOrCreateHolder(
         tabId: String,
         profile: DeviceProfile,
-        isIncognito: Boolean
+        isIncognito: Boolean,
+        profileSwitchNonce: Long
     ): TabGeckoHolder {
         val existing = sessionPool[tabId]
-        // Reuse existing live session if open and bound to the same profile container (contextId) & incognito mode
+        // Reuse existing live session ONLY if open and bound to the exact same profile container & switch generation
         if (existing != null &&
             !existing.closed.get() &&
             existing.session.isOpen &&
             existing.isIncognito == isIncognito &&
-            (isIncognito || existing.profileId == profile.id)
+            existing.profileId == profile.id &&
+            existing.profileSwitchNonce == profileSwitchNonce
         ) {
             attachSessionDelegates(tabId, existing)
             return existing
         }
 
-        // Profile container changed or old session closed: replace cleanly
+        val previousLiveUrl = existing?.currentUrl?.takeIf {
+            isHttpOrHttps(it) || it.startsWith("about:") || it.startsWith("moz-extension:")
+        }
+        val wasReplacedForProfileChange = existing != null &&
+            (existing.profileId != profile.id || existing.profileSwitchNonce != profileSwitchNonce)
+
+        // Profile container changed or old session closed: close old GeckoSession and build a fresh contextId container
         if (existing != null) {
             sessionPool.remove(tabId)
             closeHolder(existing)
+            translatedTabs[tabId] = false
         }
+
+        val runtime = GeckoEngineManager.getOrCreateRuntime(
+            context = context.applicationContext,
+            settings = currentSettings,
+            activeProfile = profile
+        )
+        GeckoEngineManager.applyProfileEnvironment(currentSettings, profile)
 
         val session = GeckoEngineManager.createSession(
             profile = profile,
@@ -1151,19 +1174,17 @@ fun BrowserScreen(
         val holder = TabGeckoHolder(
             session = session,
             profileId = profile.id,
+            profileSwitchNonce = profileSwitchNonce,
             isIncognito = isIncognito,
-            lastAppliedSettingsSignature = buildSessionSignature(profile, currentSettings)
+            lastAppliedSettingsSignature = buildSessionSignature(profile, currentSettings),
+            requiresForcedContainerReload = wasReplacedForProfileChange,
+            pendingForcedLoadUrl = if (wasReplacedForProfileChange) previousLiveUrl else null
         )
 
         attachSessionDelegates(tabId, holder)
-
-        val runtime = GeckoEngineManager.getOrCreateRuntime(
-            context = context.applicationContext,
-            settings = currentSettings,
-            activeProfile = profile
-        )
         session.open(runtime)
         GeckoEngineManager.attachTextExtractor(session)
+        GeckoEngineManager.attachTranslator(session)
         sessionPool[tabId] = holder
         return holder
     }
@@ -1173,6 +1194,8 @@ fun BrowserScreen(
         sessionPool.entries.toList().forEach { (tabId, holder) ->
             if (!holder.closed.get() && holder.session.isOpen) {
                 attachSessionDelegates(tabId, holder)
+                GeckoEngineManager.attachTextExtractor(holder.session)
+                GeckoEngineManager.attachTranslator(holder.session)
             }
         }
     }
@@ -1272,19 +1295,40 @@ fun BrowserScreen(
         activeProfile,
         state.settings,
         state.profileSyncNonce,
+        state.profileSwitchNonce,
         poolRevision
     ) {
-        if (activeTab.isStartPage || crashedTabs[activeTab.id] == true) return@LaunchedEffect
         val profile = activeProfile ?: return@LaunchedEffect
+        if (activeTab.isStartPage) {
+            // Drop any stale GeckoSession for this tab if the profile changed while on the Start Page
+            val stale = sessionPool[activeTab.id]
+            if (stale != null && (stale.profileId != profile.id || stale.profileSwitchNonce != state.profileSwitchNonce)) {
+                sessionPool.remove(activeTab.id)
+                closeHolder(stale)
+            }
+            return@LaunchedEffect
+        }
+        if (crashedTabs[activeTab.id] == true) return@LaunchedEffect
 
         val existingBefore = sessionPool[activeTab.id]
-        val containerChanged = existingBefore != null &&
-            !activeTab.isIncognito &&
-            existingBefore.profileId != profile.id
-
-        val holder = getOrCreateHolder(activeTab.id, profile, activeTab.isIncognito)
-        if (containerChanged) {
+        val holder = getOrCreateHolder(
+            tabId = activeTab.id,
+            profile = profile,
+            isIncognito = activeTab.isIncognito,
+            profileSwitchNonce = state.profileSwitchNonce
+        )
+        if (existingBefore !== holder) {
             poolRevision += 1
+        }
+
+        val forcedContainerReload = holder.requiresForcedContainerReload
+        val forcedUrl = holder.pendingForcedLoadUrl
+        if (forcedContainerReload) {
+            holder.requiresForcedContainerReload = false
+            holder.pendingForcedLoadUrl = null
+            // Ignore lastLoadedUrl / lastRequestedUrl so the page is guaranteed to reload in the clean container
+            holder.lastLoadedUrl = ""
+            holder.lastRequestedUrl = ""
         }
 
         val newSig = buildSessionSignature(profile, state.settings)
@@ -1313,7 +1357,7 @@ fun BrowserScreen(
             holder.lastLoadedReloadNonce != activeTab.reloadNonce
         val urlChanged = activeTab.url.isNotBlank() && !holder.hasLoadedUrl(activeTab.url)
 
-        val needsLoad = containerChanged ||
+        val needsLoad = forcedContainerReload ||
             (activeTab.isSelfTest && (
                 urlChanged ||
                     holder.lastLoadedReloadNonce != activeTab.reloadNonce ||
@@ -1322,10 +1366,8 @@ fun BrowserScreen(
             (!activeTab.isSelfTest && (urlChanged || reloadRequested))
 
         if (needsLoad && activeTab.url.isNotBlank()) {
-            val targetUrl = if (containerChanged && !activeTab.isSelfTest) {
-                holder.currentUrl.takeIf {
-                    isHttpOrHttps(it) || it.startsWith("about:") || it.startsWith("moz-extension:")
-                } ?: activeTab.url
+            val targetUrl = if (forcedContainerReload && !activeTab.isSelfTest) {
+                forcedUrl ?: activeTab.url
             } else {
                 activeTab.url
             }
@@ -1354,16 +1396,17 @@ fun BrowserScreen(
                     holder.session.load(
                         GeckoSession.Loader().data(html.toByteArray(Charsets.UTF_8), "text/html")
                     )
-                } else if (reloadRequested && !urlChanged && !containerChanged) {
+                } else if (reloadRequested && !urlChanged && !forcedContainerReload) {
                     holder.session.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
-                } else {
-                    val loader = GeckoSession.Loader().uri(targetUrl)
-                    if (!targetIsGoogleAuth && profile.layers.navigatorAndLocale && isHttpOrHttps(targetUrl)) {
-                        loader.additionalHeaders(
+                } else if (!targetIsGoogleAuth && profile.layers.navigatorAndLocale && isHttpOrHttps(targetUrl)) {
+                    val loader = GeckoSession.Loader()
+                        .uri(targetUrl)
+                        .additionalHeaders(
                             mapOf("Accept-Language" to profile.locale.buildAcceptLanguageHeader())
                         )
-                    }
                     holder.session.load(loader)
+                } else {
+                    holder.session.loadUri(targetUrl)
                 }
             }
         }
@@ -1467,7 +1510,7 @@ fun BrowserScreen(
         // Turn OFF: restore original text nodes from in-page cache without reloading the page
         if (translatedTabs[tabId] == true) {
             coroutineScope.launch {
-                GeckoEngineManager.restoreOriginalTextNodes(holder.session)
+                GeckoEngineManager.restoreSessionOriginalText(holder.session)
                 translatedTabs[tabId] = false
                 onShowMessage(translateRestoredMsg)
             }
@@ -1475,12 +1518,12 @@ fun BrowserScreen(
         }
 
         // Turn ON: collect visible DOM Text nodes via TreeWalker, batch-translate via connected AI
-        // provider, and apply translations directly back into the same DOM text nodes
+        // provider or free Google translate endpoint, and apply translations directly back into the same DOM text nodes
         translatingTabId = tabId
         onShowMessage(translateInProgressMsg)
         coroutineScope.launch {
             try {
-                val segments = GeckoEngineManager.collectTranslatableTextNodes(holder.session)
+                val segments = GeckoEngineManager.extractTranslatableNodes(holder.session)
                 if (segments.isEmpty()) {
                     onShowMessage(translateEmptyMsg)
                     return@launch
@@ -1493,31 +1536,34 @@ fun BrowserScreen(
                     onBatchReady = { batchMap ->
                         if (!holder.closed.get()) {
                             val applied = withContext(Dispatchers.Main) {
-                                GeckoEngineManager.applyTranslatedTextNodes(holder.session, batchMap)
+                                GeckoEngineManager.applyTranslationsToSession(holder.session, batchMap)
                             }
                             totalApplied += applied
                         }
                     }
                 )
 
-                if (result.isSuccess && totalApplied > 0) {
-                    translatedTabs[tabId] = true
-                    onShowMessage(translateDoneMsg)
-                } else {
+                if (result.isSuccess && (totalApplied > 0 || result.getOrNull()?.isNotEmpty() == true)) {
                     val fullMap = result.getOrNull().orEmpty()
-                    val fallbackApplied = if (fullMap.isNotEmpty() && !holder.closed.get()) {
-                        GeckoEngineManager.applyTranslatedTextNodes(holder.session, fullMap)
-                    } else {
-                        0
+                    if (totalApplied == 0 && fullMap.isNotEmpty() && !holder.closed.get()) {
+                        totalApplied = withContext(Dispatchers.Main) {
+                            GeckoEngineManager.applyTranslationsToSession(holder.session, fullMap)
+                        }
                     }
-                    if (fallbackApplied > 0) {
+                    if (totalApplied > 0) {
                         translatedTabs[tabId] = true
                         onShowMessage(translateDoneMsg)
                     } else {
                         translatedTabs[tabId] = false
                         onShowMessage(translateFailedMsg)
                     }
+                } else {
+                    translatedTabs[tabId] = false
+                    onShowMessage(translateFailedMsg)
                 }
+            } catch (e: Exception) {
+                translatedTabs[tabId] = false
+                onShowMessage(translateFailedMsg)
             } finally {
                 if (translatingTabId == tabId) {
                     translatingTabId = null
@@ -1636,7 +1682,7 @@ fun BrowserScreen(
                                 tabCount = state.tabs.size,
                                 searchEngineName = state.settings.searchEngine.displayName,
                                 activeProfile = activeProfile,
-                                onProfileBadgeClick = onOpenProfilesTab,
+                                onProfileBadgeClick = { showQuickProfileSheet = true },
                                 onAddressChange = { addressFieldValue = it },
                                 onFocusChange = { focused -> isAddressBarFocused = focused },
                                 onSubmit = {
@@ -1731,10 +1777,21 @@ fun BrowserScreen(
                 }
 
                 activeProfile != null -> {
-                    val holder = remember(activeTab.id, activeProfile.id, activeTab.isIncognito, poolRevision) {
-                        getOrCreateHolder(activeTab.id, activeProfile, activeTab.isIncognito)
+                    val holder = remember(
+                        activeTab.id,
+                        activeProfile.id,
+                        activeTab.isIncognito,
+                        state.profileSwitchNonce,
+                        poolRevision
+                    ) {
+                        getOrCreateHolder(
+                            tabId = activeTab.id,
+                            profile = activeProfile,
+                            isIncognito = activeTab.isIncognito,
+                            profileSwitchNonce = state.profileSwitchNonce
+                        )
                     }
-                    key(activeTab.id, activeProfile.id, poolRevision) {
+                    key(activeTab.id, activeProfile.id, state.profileSwitchNonce, poolRevision) {
                         AndroidView(
                             factory = { ctx ->
                                 GeckoView(ctx).apply {
@@ -1892,7 +1949,7 @@ fun BrowserScreen(
                             tabCount = state.tabs.size,
                             searchEngineName = state.settings.searchEngine.displayName,
                             activeProfile = activeProfile,
-                            onProfileBadgeClick = onOpenProfilesTab,
+                            onProfileBadgeClick = { showQuickProfileSheet = true },
                             onAddressChange = { addressFieldValue = it },
                             onFocusChange = { focused -> isAddressBarFocused = focused },
                             onSubmit = {
@@ -1950,7 +2007,7 @@ fun BrowserScreen(
                             onOpenAiSheet = { showAiSheet = true },
                             onHistory = onOpenHistorySheet,
                             onOpenTabs = onOpenTabsSheet,
-                            onOpenProfileSheet = onOpenProfileSheet,
+                            onOpenProfileSheet = { showQuickProfileSheet = true },
                             onOpenProfilesTab = onOpenProfilesTab,
                             onOpenExtensions = onOpenExtensions,
                             onOpenSettingsTab = onOpenSettings,
@@ -2078,6 +2135,29 @@ fun BrowserScreen(
             },
             onCreateNewAccount = onCreateTempAccount,
             onDismiss = { onShowTempAccountPanel(false) }
+        )
+    }
+
+    // 1-tap Quick Profile Switcher sheet overlaid right on top of the active tab
+    if (showQuickProfileSheet) {
+        QuickProfileSwitcherSheet(
+            profiles = state.profiles,
+            activeProfileId = state.activeProfileId,
+            isCreatingByIp = state.isDetectingIp,
+            onCreateNewProfileByIp = {
+                onCreateNewProfileByIp {
+                    showQuickProfileSheet = false
+                }
+            },
+            onSelectProfile = { profileId ->
+                showQuickProfileSheet = false
+                onActivateProfile(profileId)
+            },
+            onOpenAllProfiles = {
+                showQuickProfileSheet = false
+                onOpenProfilesTab()
+            },
+            onDismiss = { showQuickProfileSheet = false }
         )
     }
 }
