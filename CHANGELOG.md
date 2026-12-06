@@ -1,3 +1,6 @@
+## v1.36 (2026-12-06)
+- feat: implement automated page language detection
+
 ## v1.35 (2026-12-05)
 - feat: improve app update flow and UI
 
