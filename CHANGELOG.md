@@ -1,3 +1,8 @@
+## v1.40 (2026-12-06)
+- Update build-apk.yml
+- Update build-apk.yml
+- build: update version code and improve keystore handling
+
 ## v1.37 (2026-12-06)
 - Update build-apk.yml
 
