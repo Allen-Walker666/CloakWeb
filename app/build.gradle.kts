@@ -16,9 +16,9 @@ android {
     applicationId = "com.aistudio.cloakweb.kxzvqm"
     minSdk = 26
     targetSdk = 36
-    val buildNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 35
-    versionCode = buildNum
-    versionName = "1.$versionCode"
+    val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 45
+    versionCode = runNumber
+    versionName = "1.$runNumber"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -27,10 +27,13 @@ android {
   // and updating Android apps in AI Studio.
   signingConfigs {
     getByName("debug") {
-      storeFile = rootProject.file("debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
+      val persistentKeystore = rootProject.file("debug.keystore")
+      if (persistentKeystore.exists()) {
+        storeFile = persistentKeystore
+        storePassword = "android"
+        keyAlias = "androiddebugkey"
+        keyPassword = "android"
+      }
     }
     create("release") {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
