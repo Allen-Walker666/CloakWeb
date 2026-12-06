@@ -1,3 +1,6 @@
+## v1.41 (2026-12-06)
+- refactor: improve stability with defensive error handling
+
 ## v1.40 (2026-12-06)
 - Update build-apk.yml
 - Update build-apk.yml
