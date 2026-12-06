@@ -1,3 +1,6 @@
+## v1.37 (2026-12-06)
+- Update build-apk.yml
+
 ## v1.36 (2026-12-06)
 - feat: implement automated page language detection
 
