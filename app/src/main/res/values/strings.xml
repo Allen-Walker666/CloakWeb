@@ -177,6 +177,10 @@
 
     <!-- Browser Menu, Find in Page, Share, Downloads, External Links -->
     <string name="browser_menu_cd">Меню браузера</string>
+    <string name="browser_menu_reload">Обновить</string>
+    <string name="browser_menu_bookmark">В закладки</string>
+    <string name="browser_menu_bookmark_remove">В закладках</string>
+    <string name="browser_menu_ai">ИИ-помощник</string>
     <string name="browser_menu_find_in_page">Найти на странице</string>
     <string name="browser_menu_share">Поделиться ссылкой</string>
     <string name="browser_menu_new_tab">Новая вкладка</string>
@@ -289,10 +293,23 @@
     <string name="browser_menu_translate_toggle_on">Перевод страницы: Вкл</string>
     <string name="browser_menu_translate_toggle_off">Перевод страницы: Выкл</string>
     <string name="browser_translate_in_progress">Переводим текст страницы…</string>
-    <string name="browser_translate_done">Страница переведена на русский</string>
+    <string name="browser_translate_done">Страница переведена на %1$s</string>
     <string name="browser_translate_restored">Возвращён оригинальный текст</string>
     <string name="browser_translate_failed">Не удалось перевести страницу</string>
     <string name="browser_translate_empty">На странице не найден текст для перевода</string>
+
+    <!-- First-run & Page Language Auto-Detection -->
+    <string name="first_run_language_title">Выберите язык браузера</string>
+    <string name="first_run_language_desc">Этот язык будет использоваться для автоматического перевода иностранных страниц</string>
+    <string name="first_run_continue_button">Продолжить</string>
+    <string name="settings_target_language_title">Язык перевода по умолчанию</string>
+    <string name="settings_target_language_desc">Выберите язык, на который будут переводиться иностранные страницы</string>
+    <string name="settings_target_language_save">Сохранить</string>
+    <string name="translate_offer_title">Перевести страницу с %1$s на %2$s?</string>
+    <string name="translate_offer_action_translate">Перевести</string>
+    <string name="translate_offer_action_always">Всегда</string>
+    <string name="translate_offer_dismiss_cd">Скрыть предложение перевода</string>
+    <string name="translate_active_banner_title">Страница переведена (%1$s)</string>
 
     <!-- Address Bar Suggestions -->
     <string name="browser_suggestions_bookmarks">Закладки</string>

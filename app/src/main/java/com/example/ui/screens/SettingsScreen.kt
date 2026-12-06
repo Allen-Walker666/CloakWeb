@@ -20,14 +20,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +61,7 @@ import com.example.data.AppThemeMode
 import com.example.data.BrowserSettings
 import com.example.data.DeviceProfile
 import com.example.data.InstalledExtensionItem
+import com.example.data.LanguagePreferences
 import com.example.data.SearchEngine
 import com.example.data.StartWidgetType
 import com.example.data.ToolbarButtonType
@@ -284,6 +289,71 @@ fun SettingsScreen(
                         onForceDarkWebChange = onForceDarkWebChange,
                         onShowMessage = onShowMessage
                     )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    val targetLanguage by LanguagePreferences.targetLanguageFlow.collectAsState()
+                    val resolvedTargetLang = remember(targetLanguage) {
+                        LanguagePreferences.getTargetLanguage(context)
+                    }
+                    var showTargetLanguageDialog by remember { mutableStateOf(false) }
+
+                    if (showTargetLanguageDialog) {
+                        LanguageSelectionDialog(
+                            initialLanguage = resolvedTargetLang,
+                            title = stringResource(R.string.settings_target_language_title),
+                            subtitle = stringResource(R.string.settings_target_language_desc),
+                            confirmButtonText = stringResource(R.string.settings_target_language_save),
+                            allowDismiss = true,
+                            onDismissRequest = { showTargetLanguageDialog = false },
+                            onLanguageSelected = { newLang ->
+                                LanguagePreferences.setTargetLanguage(context, newLang)
+                                showTargetLanguageDialog = false
+                            }
+                        )
+                    }
+
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showTargetLanguageDialog = true }
+                            .testTag("settings_target_language_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Translate,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_target_language_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = LanguagePreferences.getLanguageDisplayName(resolvedTargetLang),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
 

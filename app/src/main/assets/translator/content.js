@@ -478,6 +478,74 @@
     }
   }
 
+  let languageDetectTimer = null;
+
+  function extractVisibleSampleText(maxLen) {
+    try {
+      if (!document.body) return "";
+      const walker = document.createTreeWalker(
+        document.body,
+        NodeFilter.SHOW_TEXT,
+        {
+          acceptNode: function (node) {
+            return isTextNodeVisible(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+          }
+        }
+      );
+      let sample = "";
+      let n;
+      while ((n = walker.nextNode())) {
+        const text = n.nodeValue ? n.nodeValue.trim() : "";
+        if (text.length > 0) {
+          sample += (sample ? " " : "") + text;
+          if (sample.length >= maxLen) break;
+        }
+      }
+      return sample.slice(0, maxLen);
+    } catch (_) {
+      try {
+        return (document.body && document.body.innerText ? document.body.innerText.trim().slice(0, maxLen) : "");
+      } catch (__) {
+        return "";
+      }
+    }
+  }
+
+  function detectAndSendLanguage() {
+    if (!port) return;
+    if (isTranslating) return;
+    try {
+      if (window !== window.top) return;
+    } catch (_) {
+      return;
+    }
+
+    const htmlLang = (document.documentElement && document.documentElement.lang)
+      ? document.documentElement.lang.trim()
+      : "";
+    const textSample = extractVisibleSampleText(400);
+
+    if (htmlLang || textSample) {
+      try {
+        port.postMessage({
+          action: "pageLanguageDetected",
+          url: window.location.href || "",
+          htmlLang: htmlLang,
+          sample: textSample
+        });
+      } catch (_) {}
+    }
+  }
+
+  function scheduleLanguageDetection(delayMs) {
+    if (languageDetectTimer) {
+      clearTimeout(languageDetectTimer);
+    }
+    languageDetectTimer = setTimeout(function () {
+      detectAndSendLanguage();
+    }, delayMs != null ? delayMs : 800);
+  }
+
   function connectPort() {
     if (port) return;
     if (typeof browser === "undefined" || !browser.runtime || !browser.runtime.connectNative) {
@@ -497,6 +565,7 @@
             }
           }, 800);
         });
+        scheduleLanguageDetection(500);
       }
     } catch (_) {
       port = null;
@@ -511,5 +580,45 @@
   // Listen for native ping trigger to re-connect if needed
   window.addEventListener("cloakweb-translate-ping", function () {
     connectPort();
+    scheduleLanguageDetection(400);
+  });
+
+  // Trigger language detection after page load
+  if (document.readyState === "complete" || document.readyState === "interactive") {
+    scheduleLanguageDetection(500);
+  } else {
+    window.addEventListener("DOMContentLoaded", function () {
+      scheduleLanguageDetection(500);
+    });
+  }
+  window.addEventListener("load", function () {
+    scheduleLanguageDetection(400);
+  });
+
+  // Hook SPA navigation links with 800ms delay
+  try {
+    const originalPushState = history.pushState;
+    if (originalPushState) {
+      history.pushState = function () {
+        const res = originalPushState.apply(this, arguments);
+        scheduleLanguageDetection(800);
+        return res;
+      };
+    }
+    const originalReplaceState = history.replaceState;
+    if (originalReplaceState) {
+      history.replaceState = function () {
+        const res = originalReplaceState.apply(this, arguments);
+        scheduleLanguageDetection(800);
+        return res;
+      };
+    }
+  } catch (_) {}
+
+  window.addEventListener("popstate", function () {
+    scheduleLanguageDetection(800);
+  });
+  window.addEventListener("hashchange", function () {
+    scheduleLanguageDetection(800);
   });
 })();

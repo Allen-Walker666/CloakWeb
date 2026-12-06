@@ -44,6 +44,9 @@ object GeckoEngineManager {
     @Volatile
     var onDynamicNodesExtracted: ((session: GeckoSession, segments: List<TextNodeSegment>) -> Unit)? = null
 
+    @Volatile
+    var onPageLanguageDetected: ((session: GeckoSession, pageUrl: String, htmlLang: String, sample: String) -> Unit)? = null
+
     private val GOOGLE_AUTH_HOSTS = setOf(
         "accounts.google.com",
         "googleusercontent.com",
@@ -342,6 +345,13 @@ object GeckoEngineManager {
                                     "restored" -> {
                                         val count = json.optInt("count", 0)
                                         pendingTranslatorRestore.remove(session)?.complete(count)
+                                    }
+
+                                    "pageLanguageDetected" -> {
+                                        val htmlLang = json.optString("htmlLang", "")
+                                        val sample = json.optString("sample", "")
+                                        val pageUrl = json.optString("url", "")
+                                        onPageLanguageDetected?.invoke(session, pageUrl, htmlLang, sample)
                                     }
                                 }
                             }

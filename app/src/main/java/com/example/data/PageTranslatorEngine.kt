@@ -25,13 +25,16 @@ object PageTranslatorEngine {
     private const val BATCH_SIZE = 28
 
     /**
-     * Translates segments into Russian in parallel 25..30 item batches via Google Translate endpoint.
+     * Translates segments into the selected target language in parallel 25..30 item batches via Google Translate endpoint.
      */
     suspend fun translateSegmentsFast(
         segments: List<TextNodeSegment>,
+        targetLang: String = "ru",
         onBatchReady: (suspend (Map<Int, String>) -> Unit)? = null
     ): Map<Int, String> = withContext(Dispatchers.IO) {
         if (segments.isEmpty()) return@withContext emptyMap()
+
+        val resolvedTargetLang = targetLang.trim().lowercase().ifBlank { "ru" }
 
         // Deduplicate identical strings (menus, common UI buttons like Code, Issues, PRs)
         val uniqueTexts = LinkedHashMap<String, MutableList<Int>>()
@@ -51,7 +54,7 @@ object PageTranslatorEngine {
         coroutineScope {
             val deferredList = batches.map { batch ->
                 async {
-                    val batchTranslations = translateGoogleBatch(batch)
+                    val batchTranslations = translateGoogleBatch(batch, resolvedTargetLang)
                     val readyMap = mutableMapOf<Int, String>()
                     batch.forEachIndexed { idx, src ->
                         val trans = batchTranslations.getOrNull(idx)?.trim().orEmpty()
@@ -80,15 +83,15 @@ object PageTranslatorEngine {
         fullMap
     }
 
-    private fun translateGoogleBatch(batch: List<String>): List<String> {
+    private fun translateGoogleBatch(batch: List<String>, targetLang: String = "ru"): List<String> {
         if (batch.isEmpty()) return emptyList()
         if (batch.size == 1) {
-            val single = translateSingleViaGoogleEndpoint(batch[0])
+            val single = translateSingleViaGoogleEndpoint(batch[0], targetLang)
             return listOf(single ?: batch[0])
         }
 
         val joined = batch.joinToString(GOOGLE_TRANSLATE_DELIMITER)
-        val urlStr = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ru&dt=t&q=${Uri.encode(joined)}"
+        val urlStr = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${Uri.encode(targetLang)}&dt=t&q=${Uri.encode(joined)}"
         return runCatching {
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -98,11 +101,11 @@ object PageTranslatorEngine {
             }
             try {
                 if (conn.responseCode !in 200..299) {
-                    return@runCatching batch.map { translateSingleViaGoogleEndpoint(it) ?: it }
+                    return@runCatching batch.map { translateSingleViaGoogleEndpoint(it, targetLang) ?: it }
                 }
                 val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                 val root = JSONArray(body)
-                val sentences = root.optJSONArray(0) ?: return@runCatching batch.map { translateSingleViaGoogleEndpoint(it) ?: it }
+                val sentences = root.optJSONArray(0) ?: return@runCatching batch.map { translateSingleViaGoogleEndpoint(it, targetLang) ?: it }
                 val sb = StringBuilder()
                 for (i in 0 until sentences.length()) {
                     sb.append(sentences.optJSONArray(i)?.optString(0, "") ?: "")
@@ -114,18 +117,18 @@ object PageTranslatorEngine {
                     split.map { it.trim() }
                 } else {
                     // Fallback to single translate if delimiter was altered
-                    batch.map { translateSingleViaGoogleEndpoint(it) ?: it }
+                    batch.map { translateSingleViaGoogleEndpoint(it, targetLang) ?: it }
                 }
             } finally {
                 conn.disconnect()
             }
         }.getOrElse {
-            batch.map { translateSingleViaGoogleEndpoint(it) ?: it }
+            batch.map { translateSingleViaGoogleEndpoint(it, targetLang) ?: it }
         }
     }
 
-    private fun translateSingleViaGoogleEndpoint(text: String): String? = runCatching {
-        val urlStr = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ru&dt=t&q=${Uri.encode(text)}"
+    private fun translateSingleViaGoogleEndpoint(text: String, targetLang: String = "ru"): String? = runCatching {
+        val urlStr = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${Uri.encode(targetLang)}&dt=t&q=${Uri.encode(text)}"
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 4000
@@ -152,7 +155,7 @@ object PageTranslatorEngine {
         onBatchReady: (suspend (Map<Int, String>) -> Unit)? = null
     ): Result<Map<Int, String>> = withContext(Dispatchers.IO) {
         if (segments.isEmpty()) return@withContext Result.success(emptyMap())
-        val map = translateSegmentsFast(segments, onBatchReady)
+        val map = translateSegmentsFast(segments, "ru", onBatchReady)
         if (map.isEmpty()) {
             Result.failure(IllegalStateException("Не удалось перевести текст страницы"))
         } else {

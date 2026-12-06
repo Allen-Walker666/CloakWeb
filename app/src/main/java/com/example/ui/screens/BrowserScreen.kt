@@ -86,8 +86,16 @@ import com.example.data.BookmarkItem
 import com.example.data.BrowserSettings
 import com.example.data.DeepMaskingScriptBuilder
 import com.example.data.DeviceProfile
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.text.font.FontWeight
 import com.example.data.GeckoEngineManager
 import com.example.data.GeckoExtensionManager
+import com.example.data.LanguageDetector
+import com.example.data.LanguagePreferences
 import com.example.data.PageTranslatorEngine
 import com.example.data.TempAccountRecord
 import com.example.ui.theme.isCloakDarkTheme
@@ -191,6 +199,8 @@ private object BrowserSessionStore {
     val translatedTabs = mutableStateMapOf<String, Boolean>()
     val tabShowingOriginal = mutableStateMapOf<String, Boolean>()
     val translateBannerDismissed = mutableStateMapOf<String, Boolean>()
+    val detectedPageLanguages = mutableStateMapOf<String, String>()
+    val translateOfferDismissed = mutableStateMapOf<String, Boolean>()
     var lastAppliedWipeNonce: Long = 0L
     var lastAppliedIncognitoCleanupNonce: Long = 0L
 }
@@ -287,7 +297,6 @@ fun BrowserScreen(
     val readerEnabledMsg = stringResource(R.string.browser_reader_mode_enabled)
     val readerFailedMsg = stringResource(R.string.browser_reader_failed)
     val translateInProgressMsg = stringResource(R.string.browser_translate_in_progress)
-    val translateDoneMsg = stringResource(R.string.browser_translate_done)
     val translateRestoredMsg = stringResource(R.string.browser_translate_restored)
     val translateFailedMsg = stringResource(R.string.browser_translate_failed)
     val translateEmptyMsg = stringResource(R.string.browser_translate_empty)
@@ -310,7 +319,31 @@ fun BrowserScreen(
     val translatedTabs = BrowserSessionStore.translatedTabs
     val tabShowingOriginal = BrowserSessionStore.tabShowingOriginal
     val translateBannerDismissed = BrowserSessionStore.translateBannerDismissed
+    val detectedPageLanguages = BrowserSessionStore.detectedPageLanguages
+    val translateOfferDismissed = BrowserSessionStore.translateOfferDismissed
     var translatingTabId by remember { mutableStateOf<String?>(null) }
+
+    val targetLangFlowValue by LanguagePreferences.targetLanguageFlow.collectAsState()
+    val targetLanguage = remember(targetLangFlowValue) {
+        LanguagePreferences.getTargetLanguage(context)
+    }
+    val currentTargetLanguage by rememberUpdatedState(targetLanguage)
+    val currentActiveTabUrl by rememberUpdatedState(activeTab.url)
+
+    var showFirstRunLanguageDialog by remember {
+        mutableStateOf(!LanguagePreferences.isTargetLanguageSet(context))
+    }
+
+    if (showFirstRunLanguageDialog) {
+        LanguageSelectionDialog(
+            initialLanguage = LanguagePreferences.getDefaultInitialLanguage(),
+            allowDismiss = false,
+            onLanguageSelected = { langCode ->
+                LanguagePreferences.setTargetLanguage(context, langCode)
+                showFirstRunLanguageDialog = false
+            }
+        )
+    }
 
     val translatePrefs = remember(context) {
         context.getSharedPreferences("cloakweb_translate_prefs", Context.MODE_PRIVATE)
@@ -329,22 +362,6 @@ fun BrowserScreen(
         val updated = if (enabled) autoTranslateDomains + host else autoTranslateDomains - host
         autoTranslateDomains = updated
         translatePrefs.edit().putStringSet("auto_translate_domains", updated).apply()
-    }
-
-    DisposableEffect(Unit) {
-        GeckoEngineManager.onDynamicNodesExtracted = { session, dynamicSegments ->
-            coroutineScope.launch {
-                val transMap = PageTranslatorEngine.translateSegmentsFast(dynamicSegments)
-                if (transMap.isNotEmpty() && session.isOpen) {
-                    withContext(Dispatchers.Main) {
-                        GeckoEngineManager.applyTranslationsToSession(session, transMap)
-                    }
-                }
-            }
-        }
-        onDispose {
-            GeckoEngineManager.onDynamicNodesExtracted = null
-        }
     }
 
     // Fullscreen video state reported by GeckoSession.ContentDelegate.onFullScreen
@@ -1354,6 +1371,8 @@ fun BrowserScreen(
             translatedTabs.remove(staleId)
             tabShowingOriginal.remove(staleId)
             translateBannerDismissed.remove(staleId)
+            detectedPageLanguages.remove(staleId)
+            translateOfferDismissed.remove(staleId)
         }
     }
 
@@ -1615,9 +1634,9 @@ fun BrowserScreen(
         }
     }
 
-    fun toggleTranslateToRussian(forcedEnable: Boolean? = null) {
-        val tabId = activeTab.id
-        val url = activeTab.url
+    fun toggleTranslateToTargetLanguage(forcedEnable: Boolean? = null, targetLangOverride: String? = null) {
+        val tabId = currentActiveTabId
+        val url = currentActiveTabUrl
         if (!isHttpOrHttps(url)) return
         if (translatingTabId == tabId) return
 
@@ -1640,9 +1659,12 @@ fun BrowserScreen(
 
         // Turn ON: collect visible DOM Text nodes and attributes, fast batch-translate via Google Translate,
         // and apply translations directly back into DOM
+        val resolvedTargetLang = targetLangOverride ?: currentTargetLanguage
+        val targetToName = LanguagePreferences.getLanguageToDisplayName(resolvedTargetLang)
         translatingTabId = tabId
         tabShowingOriginal[tabId] = false
         translateBannerDismissed[tabId] = false
+        translateOfferDismissed[tabId] = true
         onShowMessage(translateInProgressMsg)
         coroutineScope.launch {
             try {
@@ -1655,6 +1677,7 @@ fun BrowserScreen(
                 var totalApplied = 0
                 val fullMap = PageTranslatorEngine.translateSegmentsFast(
                     segments = segments,
+                    targetLang = resolvedTargetLang,
                     onBatchReady = { batchMap ->
                         if (!holder.closed.get()) {
                             val applied = withContext(Dispatchers.Main) {
@@ -1674,7 +1697,7 @@ fun BrowserScreen(
                     if (totalApplied > 0) {
                         translatedTabs[tabId] = true
                         tabShowingOriginal[tabId] = false
-                        onShowMessage(translateDoneMsg)
+                        onShowMessage(context.getString(R.string.browser_translate_done, targetToName))
                     } else {
                         translatedTabs[tabId] = false
                         onShowMessage(translateFailedMsg)
@@ -1694,6 +1717,55 @@ fun BrowserScreen(
         }
     }
 
+    fun toggleTranslateToRussian(forcedEnable: Boolean? = null) {
+        toggleTranslateToTargetLanguage(forcedEnable = forcedEnable)
+    }
+
+    DisposableEffect(Unit) {
+        GeckoEngineManager.onDynamicNodesExtracted = { session, dynamicSegments ->
+            coroutineScope.launch {
+                val lang = LanguagePreferences.getTargetLanguage(context)
+                val transMap = PageTranslatorEngine.translateSegmentsFast(dynamicSegments, lang)
+                if (transMap.isNotEmpty() && session.isOpen) {
+                    withContext(Dispatchers.Main) {
+                        GeckoEngineManager.applyTranslationsToSession(session, transMap)
+                    }
+                }
+            }
+        }
+        GeckoEngineManager.onPageLanguageDetected = { session, pageUrl, htmlLang, sample ->
+            coroutineScope.launch {
+                val tabId = sessionPool.entries.firstOrNull { it.value.session === session }?.key
+                    ?: currentActiveTabId
+                val detected = LanguageDetector.detectLanguage(htmlLang, sample)
+                if (!detected.isNullOrBlank()) {
+                    detectedPageLanguages[tabId] = detected
+                    val savedTarget = LanguagePreferences.getTargetLanguage(context)
+                    if (!detected.equals(savedTarget, ignoreCase = true) &&
+                        translatedTabs[tabId] != true &&
+                        translatingTabId != tabId &&
+                        translateOfferDismissed[tabId] != true
+                    ) {
+                        val effectiveUrl = pageUrl.ifBlank { currentActiveTabUrl }
+                        if (isDomainAutoTranslated(effectiveUrl) && tabId == currentActiveTabId) {
+                            toggleTranslateToTargetLanguage(forcedEnable = true, targetLangOverride = savedTarget)
+                        }
+                    }
+                }
+            }
+        }
+        onDispose {
+            GeckoEngineManager.onDynamicNodesExtracted = null
+            GeckoEngineManager.onPageLanguageDetected = null
+        }
+    }
+
+    // Reset detected language & offer dismissal when navigating to a new page in the tab
+    LaunchedEffect(activeTab.id, activeTab.url) {
+        detectedPageLanguages.remove(activeTab.id)
+        translateOfferDismissed[activeTab.id] = false
+    }
+
     // Auto-translate if the site domain is in autoTranslateDomains
     LaunchedEffect(activeTab.id, activeTab.url, activeTab.isLoading) {
         if (!activeTab.isLoading && isHttpOrHttps(activeTab.url)) {
@@ -1701,7 +1773,7 @@ fun BrowserScreen(
             if (host != null && autoTranslateDomains.contains(host)) {
                 if (translatedTabs[activeTab.id] != true && translatingTabId != activeTab.id) {
                     kotlinx.coroutines.delay(400L)
-                    toggleTranslateToRussian(forcedEnable = true)
+                    toggleTranslateToTargetLanguage(forcedEnable = true)
                 }
             }
         }
@@ -2112,6 +2184,8 @@ fun BrowserScreen(
                     .imePadding()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    val detectedLang = detectedPageLanguages[activeTab.id]
+
                     if ((translatedTabs[activeTab.id] == true || translatingTabId == activeTab.id) &&
                         translateBannerDismissed[activeTab.id] != true
                     ) {
@@ -2119,6 +2193,7 @@ fun BrowserScreen(
                             isTranslating = translatingTabId == activeTab.id,
                             isShowingOriginal = tabShowingOriginal[activeTab.id] == true,
                             isAlwaysTranslate = isDomainAutoTranslated(activeTab.url),
+                            targetLangCode = targetLanguage,
                             onToggleOriginal = {
                                 if (tabShowingOriginal[activeTab.id] != true) {
                                     tabShowingOriginal[activeTab.id] = true
@@ -2147,6 +2222,36 @@ fun BrowserScreen(
                             onClose = {
                                 // ✕ dismisses ONLY the banner from view, keeping page translation active
                                 translateBannerDismissed[activeTab.id] = true
+                            }
+                        )
+                    } else if (
+                        !showFirstRunLanguageDialog &&
+                        !detectedLang.isNullOrBlank() &&
+                        !detectedLang.equals(targetLanguage, ignoreCase = true) &&
+                        translatedTabs[activeTab.id] != true &&
+                        translatingTabId != activeTab.id &&
+                        translateOfferDismissed[activeTab.id] != true &&
+                        !activeTab.isStartPage &&
+                        isHttpOrHttps(activeTab.url)
+                    ) {
+                        ChromeTranslateOfferBanner(
+                            sourceLangCode = detectedLang,
+                            targetLangCode = targetLanguage,
+                            onTranslate = {
+                                toggleTranslateToTargetLanguage(
+                                    forcedEnable = true,
+                                    targetLangOverride = targetLanguage
+                                )
+                            },
+                            onAlwaysTranslate = {
+                                toggleDomainAutoTranslate(activeTab.url, true)
+                                toggleTranslateToTargetLanguage(
+                                    forcedEnable = true,
+                                    targetLangOverride = targetLanguage
+                                )
+                            },
+                            onDismiss = {
+                                translateOfferDismissed[activeTab.id] = true
                             }
                         )
                     }
@@ -2221,6 +2326,7 @@ fun BrowserScreen(
                                 }
                             },
                             onHome = onOpenStartPage,
+                            onReload = onReload,
                             onToggleBookmark = onToggleBookmark,
                             onOpenAiSheet = { showAiSheet = true },
                             onHistory = onOpenHistorySheet,
@@ -2385,12 +2491,17 @@ private fun ChromeTranslateBanner(
     isTranslating: Boolean,
     isShowingOriginal: Boolean,
     isAlwaysTranslate: Boolean,
+    targetLangCode: String = "ru",
     onToggleOriginal: () -> Unit,
     onToggleTranslated: () -> Unit,
     onToggleAlwaysTranslate: (Boolean) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val targetLangName = remember(targetLangCode) {
+        LanguagePreferences.getLanguageDisplayName(targetLangCode)
+    }
+
     Surface(
         color = MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp),
         tonalElevation = 3.dp,
@@ -2413,7 +2524,11 @@ private fun ChromeTranslateBanner(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (isTranslating) "Перевод страницы..." else "Страница переведена (Русский)",
+                    text = if (isTranslating) {
+                        stringResource(R.string.browser_translate_in_progress)
+                    } else {
+                        stringResource(R.string.translate_active_banner_title, targetLangName)
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -2426,7 +2541,7 @@ private fun ChromeTranslateBanner(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Закрыть перевод",
+                        contentDescription = "Закрыть панель перевода",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
@@ -2498,6 +2613,110 @@ private fun ChromeTranslateBanner(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChromeTranslateOfferBanner(
+    sourceLangCode: String,
+    targetLangCode: String,
+    onTranslate: () -> Unit,
+    onAlwaysTranslate: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val sourceFromName = remember(sourceLangCode) {
+        LanguagePreferences.getLanguageFromDisplayName(sourceLangCode)
+    }
+    val targetToName = remember(targetLangCode) {
+        LanguagePreferences.getLanguageToDisplayName(targetLangCode)
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp),
+        tonalElevation = 3.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("translate_offer_banner")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Translate,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(
+                        R.string.translate_offer_title,
+                        sourceFromName,
+                        targetToName
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .testTag("translate_offer_dismiss_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.translate_offer_dismiss_cd),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onAlwaysTranslate,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .height(34.dp)
+                        .testTag("translate_offer_always_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.translate_offer_action_always),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+                Button(
+                    onClick = onTranslate,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .height(34.dp)
+                        .testTag("translate_offer_translate_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.translate_offer_action_translate),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
                     )
                 }
             }

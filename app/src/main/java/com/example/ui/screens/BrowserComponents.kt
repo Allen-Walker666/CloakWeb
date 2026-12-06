@@ -642,6 +642,7 @@ internal fun BrowserToolbar(
     onBack: () -> Unit,
     onForward: () -> Unit,
     onHome: () -> Unit,
+    onReload: () -> Unit = {},
     onToggleBookmark: () -> Unit,
     onOpenAiSheet: () -> Unit,
     onHistory: () -> Unit,
@@ -674,175 +675,108 @@ internal fun BrowserToolbar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            if (toolbarConfig.showBack) {
-                IconButton(
-                    onClick = onBack,
-                    enabled = canGoBack,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("browser_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = stringResource(R.string.browser_back_cd)
-                    )
-                }
+            // 1. Назад
+            IconButton(
+                onClick = onBack,
+                enabled = canGoBack,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("browser_back_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = stringResource(R.string.browser_back_cd)
+                )
             }
 
-            if (toolbarConfig.showForward) {
-                IconButton(
-                    onClick = onForward,
-                    enabled = canGoForward,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("browser_forward_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                        contentDescription = stringResource(R.string.browser_forward_cd)
-                    )
-                }
+            // 2. Вперёд
+            IconButton(
+                onClick = onForward,
+                enabled = canGoForward,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("browser_forward_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = stringResource(R.string.browser_forward_cd)
+                )
             }
 
-            if (toolbarConfig.showHome) {
-                IconButton(
-                    onClick = onHome,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("browser_home_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Home,
-                        contentDescription = stringResource(R.string.browser_home_cd)
-                    )
-                }
+            // 3. Домой
+            IconButton(
+                onClick = onHome,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("browser_home_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Home,
+                    contentDescription = stringResource(R.string.browser_home_cd)
+                )
             }
 
-            if (toolbarConfig.showAi && aiEnabled) {
-                IconButton(
-                    onClick = onOpenAiSheet,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("browser_ai_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = stringResource(R.string.browser_ai_cd),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
+            // 4. Новая вкладка (+)
+            IconButton(
+                onClick = onNewTab,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("browser_toolbar_new_tab_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = stringResource(R.string.browser_menu_new_tab),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
-            if (toolbarConfig.showBookmark && showPageActions) {
-                IconButton(
-                    onClick = onToggleBookmark,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("browser_toolbar_bookmark_button")
+            // 5. Счётчик вкладок
+            IconButton(
+                onClick = onOpenTabs,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("browser_tabs_button")
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(
+                        1.5.dp,
+                        if (isIncognito) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier.size(24.dp)
                 ) {
-                    Icon(
-                        imageVector = if (isBookmarked) Icons.Rounded.Star else Icons.Outlined.StarBorder,
-                        contentDescription = stringResource(R.string.browser_bookmark_cd),
-                        tint = if (isBookmarked) {
-                            MaterialTheme.colorScheme.tertiary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
-            }
-
-            if (toolbarConfig.showHistory) {
-                IconButton(
-                    onClick = onHistory,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("browser_history_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.History,
-                        contentDescription = stringResource(R.string.browser_history_cd),
-                        tint = MaterialTheme.colorScheme.secondary
-                    )
-                }
-            }
-
-            if (toolbarConfig.showShare && showPageActions) {
-                IconButton(
-                    onClick = onSharePage,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("browser_toolbar_share_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Share,
-                        contentDescription = stringResource(R.string.browser_menu_share),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            if (toolbarConfig.showTabs) {
-                IconButton(
-                    onClick = onNewTab,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("browser_toolbar_new_tab_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = stringResource(R.string.browser_menu_new_tab),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                IconButton(
-                    onClick = onOpenTabs,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("browser_tabs_button")
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(
-                            1.5.dp,
-                            if (isIncognito) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
-                        ),
-                        modifier = Modifier.size(24.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = if (tabCount > 99) "99" else tabCount.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isIncognito) {
-                                    MaterialTheme.colorScheme.tertiary
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                }
-                            )
-                        }
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (tabCount > 99) "99" else tabCount.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isIncognito) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
+                        )
                     }
                 }
             }
 
-            if (activeProfile != null) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .clickable(onClick = onOpenProfileSheet)
-                        .testTag("browser_bottom_profile_pill")
-                ) {
-                    Text(
-                        text = activeProfile.locale.flag,
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                    )
-                }
+            // 6. Бейдж профиля
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier
+                    .clickable(onClick = onOpenProfileSheet)
+                    .testTag("browser_bottom_profile_pill")
+            ) {
+                Text(
+                    text = activeProfile?.locale?.flag ?: "🌐",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                )
             }
 
+            // 7. Меню (⋮)
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
@@ -859,8 +793,69 @@ internal fun BrowserToolbar(
 
                 DropdownMenu(
                     expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false }
+                    onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier.widthIn(min = 230.dp, max = 320.dp)
                 ) {
+                    // ИИ-помощник
+                    if (aiEnabled) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.browser_menu_ai),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            onClick = {
+                                menuExpanded = false
+                                onOpenAiSheet()
+                            },
+                            modifier = Modifier.testTag("browser_menu_ai")
+                        )
+                    }
+
+                    // В закладки
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (isBookmarked) {
+                                    stringResource(R.string.browser_menu_bookmark_remove)
+                                } else {
+                                    stringResource(R.string.browser_menu_bookmark)
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isBookmarked) Icons.Rounded.Star else Icons.Outlined.StarBorder,
+                                contentDescription = null,
+                                tint = if (isBookmarked) {
+                                    MaterialTheme.colorScheme.tertiary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        },
+                        enabled = showPageActions,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        onClick = {
+                            menuExpanded = false
+                            onToggleBookmark()
+                        },
+                        modifier = Modifier.testTag("browser_menu_bookmark")
+                    )
+
+                    // Перевод страницы
                     DropdownMenuItem(
                         text = {
                             Text(
@@ -868,7 +863,9 @@ internal fun BrowserToolbar(
                                     isPageTranslating -> stringResource(R.string.browser_translate_in_progress)
                                     isPageTranslated -> stringResource(R.string.browser_menu_translate_toggle_on)
                                     else -> stringResource(R.string.browser_menu_translate_toggle_off)
-                                }
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         leadingIcon = {
@@ -894,62 +891,108 @@ internal fun BrowserToolbar(
                             null
                         },
                         enabled = showPageActions && !isPageTranslating,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         onClick = {
                             menuExpanded = false
                             onToggleTranslateRu()
                         },
                         modifier = Modifier.testTag("browser_menu_translate_ru")
                     )
+
+                    // Режим чтения
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.browser_menu_reader_mode)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.browser_menu_reader_mode),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = {
                             Icon(Icons.Rounded.ChromeReaderMode, contentDescription = null)
                         },
                         enabled = showPageActions,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         onClick = {
                             menuExpanded = false
                             onToggleReaderMode()
                         },
                         modifier = Modifier.testTag("browser_menu_reader_mode")
                     )
+
+                    // Найти на странице
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.browser_menu_find_in_page)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.browser_menu_find_in_page),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = {
                             Icon(Icons.Rounded.FindInPage, contentDescription = null)
                         },
                         enabled = !isStartPage,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         onClick = {
                             menuExpanded = false
                             onFindInPage()
                         },
                         modifier = Modifier.testTag("browser_menu_find")
                     )
+
+                    // Поделиться ссылкой
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.browser_menu_share)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.browser_menu_share),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = {
                             Icon(Icons.Rounded.Share, contentDescription = null)
                         },
                         enabled = showPageActions,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         onClick = {
                             menuExpanded = false
                             onSharePage()
                         },
                         modifier = Modifier.testTag("browser_menu_share")
                     )
-                    HorizontalDivider()
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                    // Новая вкладка
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.browser_menu_new_tab)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.browser_menu_new_tab),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = {
                             Icon(Icons.Rounded.Add, contentDescription = null)
                         },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         onClick = {
                             menuExpanded = false
                             onNewTab()
                         },
                         modifier = Modifier.testTag("browser_menu_new_tab")
                     )
+
+                    // Новая вкладка Инкогнито
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.browser_menu_new_incognito_tab)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.browser_menu_new_incognito_tab),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Rounded.VisibilityOff,
@@ -957,25 +1000,67 @@ internal fun BrowserToolbar(
                                 tint = MaterialTheme.colorScheme.tertiary
                             )
                         },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         onClick = {
                             menuExpanded = false
                             onNewIncognitoTab()
                         },
                         modifier = Modifier.testTag("browser_menu_new_incognito")
                     )
+
+                    // Обновить
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.history_title)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.browser_menu_reload),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        onClick = {
+                            menuExpanded = false
+                            onReload()
+                        },
+                        modifier = Modifier.testTag("browser_menu_reload")
+                    )
+
+                    // История
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.history_title),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = {
                             Icon(Icons.Rounded.History, contentDescription = null)
                         },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         onClick = {
                             menuExpanded = false
                             onHistory()
                         },
                         modifier = Modifier.testTag("browser_menu_history")
                     )
+
+                    // Версия для ПК
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.browser_menu_desktop_mode)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.browser_menu_desktop_mode),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = {
                             Icon(Icons.Rounded.DesktopWindows, contentDescription = null)
                         },
@@ -990,13 +1075,16 @@ internal fun BrowserToolbar(
                         } else {
                             null
                         },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         onClick = {
                             menuExpanded = false
                             onToggleDesktopMode()
                         },
                         modifier = Modifier.testTag("browser_menu_desktop")
                     )
-                    HorizontalDivider()
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
                     DropdownMenuItem(
                         text = {
                             Text(
@@ -1004,7 +1092,9 @@ internal fun BrowserToolbar(
                                     stringResource(R.string.temp_account_creating)
                                 } else {
                                     stringResource(R.string.browser_menu_create_temp_account)
-                                }
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         leadingIcon = {
@@ -1015,6 +1105,7 @@ internal fun BrowserToolbar(
                             )
                         },
                         enabled = !isCreatingTempAccount,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         onClick = {
                             menuExpanded = false
                             onCreateTempAccount()
@@ -1023,7 +1114,13 @@ internal fun BrowserToolbar(
                     )
                     if (hasActiveTempAccount) {
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.browser_menu_open_temp_panel)) },
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.browser_menu_open_temp_panel),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Rounded.MarkEmailUnread,
@@ -1031,6 +1128,7 @@ internal fun BrowserToolbar(
                                     tint = MaterialTheme.colorScheme.secondary
                                 )
                             },
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                             onClick = {
                                 menuExpanded = false
                                 onOpenTempAccountPanel()
@@ -1038,12 +1136,21 @@ internal fun BrowserToolbar(
                             modifier = Modifier.testTag("browser_menu_open_temp_panel")
                         )
                     }
-                    HorizontalDivider()
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.browser_menu_open_profiles)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.browser_menu_open_profiles),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = {
                             Icon(Icons.Rounded.Shield, contentDescription = null)
                         },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         onClick = {
                             menuExpanded = false
                             onOpenProfilesTab()
@@ -1051,7 +1158,13 @@ internal fun BrowserToolbar(
                         modifier = Modifier.testTag("browser_menu_profiles")
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.browser_menu_extensions)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.browser_menu_extensions),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Rounded.Extension,
@@ -1059,6 +1172,7 @@ internal fun BrowserToolbar(
                                 tint = MaterialTheme.colorScheme.secondary
                             )
                         },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         onClick = {
                             menuExpanded = false
                             onOpenExtensions()
@@ -1066,10 +1180,17 @@ internal fun BrowserToolbar(
                         modifier = Modifier.testTag("browser_menu_extensions")
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.browser_menu_open_settings)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.browser_menu_open_settings),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = {
                             Icon(Icons.Rounded.Edit, contentDescription = null)
                         },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         onClick = {
                             menuExpanded = false
                             onOpenSettingsTab()
@@ -1077,9 +1198,15 @@ internal fun BrowserToolbar(
                         modifier = Modifier.testTag("browser_menu_settings")
                     )
                     if (appLockEnabled) {
-                        HorizontalDivider()
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.browser_menu_lock_now)) },
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.browser_menu_lock_now),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Rounded.Lock,
@@ -1087,6 +1214,7 @@ internal fun BrowserToolbar(
                                     tint = MaterialTheme.colorScheme.primary
                                 )
                             },
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                             onClick = {
                                 menuExpanded = false
                                 onLockApp()
