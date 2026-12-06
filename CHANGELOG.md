@@ -1,3 +1,6 @@
+## v1.42 (2026-12-06)
+- refactor: improve start page and browser input UI
+
 ## v1.41 (2026-12-06)
 - refactor: improve stability with defensive error handling
 
