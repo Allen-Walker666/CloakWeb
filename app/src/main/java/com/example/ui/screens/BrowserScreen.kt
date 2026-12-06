@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -67,6 +69,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -150,22 +161,30 @@ private class TabGeckoHolder(
 private class PullRefreshGeckoContainer(context: Context) : FrameLayout(context) {
     var canRefresh: () -> Boolean = { true }
     var onRefresh: () -> Unit = {}
+    var onPullProgress: (pullOffsetPx: Float, thresholdPx: Float) -> Unit = { _, _ -> }
+    var onPullRelease: (triggered: Boolean) -> Unit = {}
+
+    private var startX = 0f
     private var startY = 0f
     private var isDragging = false
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val refreshThreshold = 95 * resources.displayMetrics.density
+    private val refreshThreshold = 130 * resources.displayMetrics.density
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                startX = ev.x
                 startY = ev.y
                 isDragging = false
             }
             MotionEvent.ACTION_MOVE -> {
+                val dx = ev.x - startX
                 val dy = ev.y - startY
                 if (dy > touchSlop * 2 && canRefresh()) {
-                    isDragging = true
-                    return true
+                    if (kotlin.math.abs(dx) <= dy * 0.5f) {
+                        isDragging = true
+                        return true
+                    }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -178,18 +197,37 @@ private class PullRefreshGeckoContainer(context: Context) : FrameLayout(context)
     override fun onTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
+                val dx = ev.x - startX
                 val dy = ev.y - startY
-                if (dy > refreshThreshold && isDragging) {
+                if (!canRefresh() || (kotlin.math.abs(dx) > dy * 0.5f && dy < refreshThreshold)) {
                     isDragging = false
-                    onRefresh()
-                    return true
+                    onPullProgress(0f, refreshThreshold)
+                    return false
                 }
+                val pull = dy.coerceAtLeast(0f)
+                onPullProgress(pull, refreshThreshold)
+                return true
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP -> {
+                val dx = ev.x - startX
+                val dy = ev.y - startY
+                val wasDragging = isDragging
                 isDragging = false
+                if (wasDragging && canRefresh() && dy >= refreshThreshold && kotlin.math.abs(dx) <= dy * 0.5f) {
+                    onRefresh()
+                    onPullRelease(true)
+                } else {
+                    onPullRelease(false)
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                isDragging = false
+                onPullRelease(false)
+                return true
             }
         }
-        return true
+        return super.onTouchEvent(ev)
     }
 }
 
@@ -375,6 +413,15 @@ fun BrowserScreen(
     // Address bar state
     var isAddressBarFocused by remember { mutableStateOf(false) }
     var addressFieldValue by remember { mutableStateOf(TextFieldValue(activeTab.url)) }
+    val addressBarFocusRequester = remember { FocusRequester() }
+
+    fun focusMainAddressBar() {
+        isAddressBarFocused = true
+        coroutineScope.launch {
+            kotlinx.coroutines.delay(60L)
+            runCatching { addressBarFocusRequester.requestFocus() }
+        }
+    }
 
     LaunchedEffect(isAddressBarFocused) {
         onAddressBarFocusChanged(isAddressBarFocused)
@@ -1851,60 +1898,77 @@ fun BrowserScreen(
         (isFindInPageOpen && !activeTab.isStartPage && !isFullscreenContent)
     val showBottomContainer = showBrowserBars && (addressBarAtBottom || !isAddressBarFocused)
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .then(
-                if (!isFullscreenContent) {
-                    Modifier
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                } else {
-                    Modifier
-                }
-            )
     ) {
-        // 1. Top Bar (only rendered above GeckoView when address bar is at top or Find-in-Page is open)
-        if (hasTopBar) {
-            Surface(
-                color = translucentBarBg,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    if (!addressBarAtBottom) {
-                        AnimatedVisibility(
-                            visible = showBrowserBars,
-                            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
-                        ) {
-                            BrowserTopBar(
-                                addressValue = addressFieldValue,
-                                isFocused = isAddressBarFocused,
-                                isStartPage = activeTab.isStartPage,
-                                isIncognito = activeTab.isIncognito,
-                                isBookmarked = state.isCurrentUrlBookmarked,
-                                isDesktopMode = state.isDesktopMode,
-                                tabCount = state.tabs.size,
-                                searchEngineName = state.settings.searchEngine.displayName,
-                                activeProfile = activeProfile,
-                                onProfileBadgeClick = { showQuickProfileSheet = true },
-                                onAddressChange = { addressFieldValue = it },
-                                onFocusChange = { focused -> isAddressBarFocused = focused },
-                                onSubmit = {
-                                    focusManager.clearFocus()
-                                    isAddressBarFocused = false
-                                    onNavigateInput(addressFieldValue.text)
-                                },
-                                onClearInput = { addressFieldValue = TextFieldValue("") },
-                                onReload = onReload,
-                                onToggleBookmark = onToggleBookmark,
-                                onOpenTabs = onOpenTabsSheet,
-                                onSwipeNextTab = { onSwitchAdjacentTab(1) },
-                                onSwipePrevTab = { onSwitchAdjacentTab(-1) }
-                            )
-                        }
+        if (activeTab.isStartPage) {
+            StartPageBackdrop(
+                wallpaper = state.settings.startPageWallpaper,
+                customWallpaperPath = state.settings.customWallpaperPath,
+                wallpaperImageUrl = state.settings.wallpaperImageUrl,
+                dimAlpha = state.settings.wallpaperDimAlpha,
+                blurFraction = state.settings.cardGlassBlur,
+                isIncognito = activeTab.isIncognito,
+                isDarkTheme = isDarkTheme
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (!isFullscreenContent) {
+                        Modifier
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                    } else {
+                        Modifier
                     }
+                )
+        ) {
+            // 1. Top Bar (only rendered above GeckoView when address bar is at top or Find-in-Page is open)
+            if (hasTopBar) {
+                Surface(
+                    color = translucentBarBg,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (!addressBarAtBottom) {
+                            AnimatedVisibility(
+                                visible = showBrowserBars,
+                                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
+                            ) {
+                                BrowserTopBar(
+                                    addressValue = addressFieldValue,
+                                    isFocused = isAddressBarFocused,
+                                    isStartPage = activeTab.isStartPage,
+                                    isIncognito = activeTab.isIncognito,
+                                    isBookmarked = state.isCurrentUrlBookmarked,
+                                    isDesktopMode = state.isDesktopMode,
+                                    tabCount = state.tabs.size,
+                                    searchEngineName = state.settings.searchEngine.displayName,
+                                    activeProfile = activeProfile,
+                                    focusRequester = addressBarFocusRequester,
+                                    onProfileBadgeClick = { showQuickProfileSheet = true },
+                                    onAddressChange = { addressFieldValue = it },
+                                    onFocusChange = { focused -> isAddressBarFocused = focused },
+                                    onSubmit = {
+                                        focusManager.clearFocus()
+                                        isAddressBarFocused = false
+                                        onNavigateInput(addressFieldValue.text)
+                                    },
+                                    onClearInput = { addressFieldValue = TextFieldValue("") },
+                                    onReload = onReload,
+                                    onToggleBookmark = onToggleBookmark,
+                                    onOpenTabs = onOpenTabsSheet,
+                                    onSwipeNextTab = { onSwitchAdjacentTab(1) },
+                                    onSwipePrevTab = { onSwitchAdjacentTab(-1) }
+                                )
+                            }
+                        }
 
                     AnimatedVisibility(
                         visible = isFindInPageOpen && !activeTab.isStartPage && !isFullscreenContent,
@@ -1967,7 +2031,8 @@ fun BrowserScreen(
                         onOpenHistory = onOpenHistorySheet,
                         onOpenProfileSheet = onOpenProfileSheet,
                         contentPaddingTop = 14.dp,
-                        contentPaddingBottom = 16.dp
+                        contentPaddingBottom = 16.dp,
+                        onSearchCapsuleClick = { focusMainAddressBar() }
                     )
                 }
 
@@ -1998,6 +2063,16 @@ fun BrowserScreen(
                         )
                     }
                     key(activeTab.id, activeProfile.id, state.profileSwitchNonce, poolRevision) {
+                        var pullOffsetPx by remember { mutableFloatStateOf(0f) }
+                        val animatedPullOffset by animateFloatAsState(
+                            targetValue = pullOffsetPx,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            ),
+                            label = "pull_offset"
+                        )
+
                         Box(
                             modifier = Modifier.fillMaxSize()
                         ) {
@@ -2018,6 +2093,12 @@ fun BrowserScreen(
                                             } else {
                                                 onReload()
                                             }
+                                        }
+                                        onPullProgress = { pull, _ ->
+                                            pullOffsetPx = pull
+                                        }
+                                        onPullRelease = { _ ->
+                                            pullOffsetPx = 0f
                                         }
                                         val gv = GeckoView(ctx).apply {
                                             layoutParams = ViewGroup.LayoutParams(
@@ -2049,6 +2130,12 @@ fun BrowserScreen(
                                         } else {
                                             onReload()
                                         }
+                                    }
+                                    container.onPullProgress = { pull, _ ->
+                                        pullOffsetPx = pull
+                                    }
+                                    container.onPullRelease = { _ ->
+                                        pullOffsetPx = 0f
                                     }
                                     val view = container.getChildAt(0) as? GeckoView
                                     if (view != null) {
@@ -2087,6 +2174,50 @@ fun BrowserScreen(
                                     .fillMaxSize()
                                     .testTag("masked_webview")
                             )
+
+                            // Animated pull-to-refresh circle indicator
+                            if (animatedPullOffset > 4f) {
+                                val density = LocalDensity.current
+                                val thresholdPx = with(density) { 130.dp.toPx() }
+                                val progress = (animatedPullOffset / thresholdPx).coerceIn(0f, 1f)
+                                val indicatorOffsetDp = with(density) { (animatedPullOffset * 0.42f).coerceAtMost(80f.dp.toPx()).toDp() }
+
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp),
+                                    shadowElevation = 6.dp,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(top = 16.dp + indicatorOffsetDp)
+                                        .size(40.dp)
+                                        .zIndex(5f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (progress >= 1f) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .graphicsLayer(rotationZ = animatedPullOffset * 1.5f)
+                                            )
+                                        } else {
+                                            CircularProgressIndicator(
+                                                progress = { progress },
+                                                modifier = Modifier.size(22.dp),
+                                                color = MaterialTheme.colorScheme.primary,
+                                                trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                                strokeWidth = 2.5.dp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2114,7 +2245,8 @@ fun BrowserScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.25f))
+                        .zIndex(9f)
+                        .background(Color.Black.copy(alpha = 0.35f))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -2125,30 +2257,36 @@ fun BrowserScreen(
                 )
             }
 
-            // Suggestions dropdown overlaid over GeckoView (anchored to top or bottom depending on address bar position)
+            // Suggestions dropdown overlaid in dedicated top layer (zIndex = 10f)
             if (isAddressBarFocused && !isFullscreenContent) {
-                AddressSuggestionsPanel(
-                    query = addressFieldValue.text,
-                    bookmarks = state.bookmarks,
-                    history = state.history,
-                    reverseOrder = addressBarAtBottom,
-                    onSelectSuggestion = { chosen ->
-                        focusManager.clearFocus()
-                        isAddressBarFocused = false
-                        onNavigateInput(chosen)
-                    },
-                    onInsertText = { text ->
-                        addressFieldValue = TextFieldValue(text, TextRange(text.length))
-                    },
-                    onAppendToken = { token ->
-                        addressFieldValue = appendQuickUrlToken(addressFieldValue, token)
-                    },
+                Box(
                     modifier = Modifier
-                        .align(if (addressBarAtBottom) Alignment.BottomCenter else Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .then(if (!addressBarAtBottom) Modifier.imePadding() else Modifier)
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                )
+                        .fillMaxSize()
+                        .zIndex(10f)
+                ) {
+                    AddressSuggestionsPanel(
+                        query = addressFieldValue.text,
+                        bookmarks = state.bookmarks,
+                        history = state.history,
+                        reverseOrder = addressBarAtBottom,
+                        onSelectSuggestion = { chosen ->
+                            focusManager.clearFocus()
+                            isAddressBarFocused = false
+                            onNavigateInput(chosen)
+                        },
+                        onInsertText = { text ->
+                            addressFieldValue = TextFieldValue(text, TextRange(text.length))
+                        },
+                        onAppendToken = { token ->
+                            addressFieldValue = appendQuickUrlToken(addressFieldValue, token)
+                        },
+                        modifier = Modifier
+                            .align(if (addressBarAtBottom) Alignment.BottomCenter else Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .then(if (!addressBarAtBottom) Modifier.imePadding() else Modifier)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
             }
 
             // Floating Temporary Account Pill (above bottom bar when panel is minimized)
@@ -2267,6 +2405,7 @@ fun BrowserScreen(
                             tabCount = state.tabs.size,
                             searchEngineName = state.settings.searchEngine.displayName,
                             activeProfile = activeProfile,
+                            focusRequester = addressBarFocusRequester,
                             onProfileBadgeClick = { showQuickProfileSheet = true },
                             onAddressChange = { addressFieldValue = it },
                             onFocusChange = { focused -> isAddressBarFocused = focused },
@@ -2479,6 +2618,7 @@ fun BrowserScreen(
             onDismiss = { showQuickProfileSheet = false }
         )
     }
+}
 }
 
 @Composable

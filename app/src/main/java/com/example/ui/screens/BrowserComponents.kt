@@ -26,6 +26,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -270,7 +272,8 @@ internal fun BrowserTopBar(
     onToggleBookmark: () -> Unit,
     onOpenTabs: () -> Unit,
     onSwipeNextTab: () -> Unit,
-    onSwipePrevTab: () -> Unit
+    onSwipePrevTab: () -> Unit,
+    focusRequester: FocusRequester? = null
 ) {
     val density = LocalDensity.current
     val horizontalThresholdPx = remember(density) { with(density) { 48.dp.toPx() } }
@@ -459,6 +462,7 @@ internal fun BrowserTopBar(
                         keyboardActions = KeyboardActions(onGo = { onSubmit() }),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                             .onFocusChanged { onFocusChange(it.isFocused) }
                             .testTag("browser_url_input")
                     )

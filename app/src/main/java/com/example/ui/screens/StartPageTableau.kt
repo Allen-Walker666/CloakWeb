@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -172,7 +174,8 @@ internal fun StartPageTableau(
     onOpenHistory: () -> Unit,
     onOpenProfileSheet: () -> Unit,
     contentPaddingTop: Dp = 14.dp,
-    contentPaddingBottom: Dp = 14.dp
+    contentPaddingBottom: Dp = 14.dp,
+    onSearchCapsuleClick: () -> Unit = {}
 ) {
     val isDarkTheme = isCloakDarkTheme(settings.themeMode)
     val hasRichWallpaper = isIncognito || settings.startPageWallpaper != StartPageWallpaper.CLEAN
@@ -194,8 +197,6 @@ internal fun StartPageTableau(
     val clockEnabled = widgetConfig.isEnabled(StartWidgetType.CLOCK)
     val weatherEnabled = widgetConfig.isEnabled(StartWidgetType.WEATHER) && !isIncognito
 
-    var query by remember { mutableStateOf(TextFieldValue("")) }
-    var searchFocused by remember { mutableStateOf(false) }
     var manageTileBookmark by remember { mutableStateOf<BookmarkItem?>(null) }
     val focusManager = LocalFocusManager.current
 
@@ -239,284 +240,179 @@ internal fun StartPageTableau(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        StartPageBackdrop(
-            wallpaper = settings.startPageWallpaper,
-            customWallpaperPath = settings.customWallpaperPath,
-            wallpaperImageUrl = settings.wallpaperImageUrl,
-            dimAlpha = settings.wallpaperDimAlpha,
-            blurFraction = settings.cardGlassBlur,
-            isIncognito = isIncognito,
-            isDarkTheme = isDarkTheme
-        )
-
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp)
                 .align(Alignment.TopCenter)
-                .imePadding(),
-            contentPadding = PaddingValues(
-                start = 18.dp,
-                end = 18.dp,
-                top = contentPaddingTop,
-                bottom = contentPaddingBottom
-            ),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    start = 18.dp,
+                    end = 18.dp,
+                    top = contentPaddingTop,
+                    bottom = contentPaddingBottom
+                ),
+            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Top)
         ) {
             // Top bar: Quick History button & Incognito / Brand row
-            item(key = "start_top_bar") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    if (activeProfile != null) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = glassSurfaceColor,
-                            border = BorderStroke(1.dp, glassBorderColor),
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .clickable(onClick = onOpenProfileSheet)
-                                .testTag("start_profile_chip")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Shield,
-                                    contentDescription = null,
-                                    tint = if (isIncognito) {
-                                        MaterialTheme.colorScheme.tertiary
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    },
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "${activeProfile.locale.flag} ${activeProfile.label}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = primaryTextColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (settings.desktopMode) {
-                                    Text(
-                                        text = "• ПК",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        Spacer(modifier = Modifier.size(1.dp))
-                    }
-
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (activeProfile != null) {
                     Surface(
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(999.dp),
                         color = glassSurfaceColor,
                         border = BorderStroke(1.dp, glassBorderColor),
                         modifier = Modifier
-                            .size(42.dp)
-                            .clickable(onClick = onOpenHistory)
-                            .testTag("start_history_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.History,
-                                contentDescription = stringResource(R.string.history_title),
-                                tint = primaryTextColor,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Incognito header banner
-            if (isIncognito) {
-                item(key = "incognito_banner") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            .weight(1f, fill = false)
+                            .clickable(onClick = onOpenProfileSheet)
+                            .testTag("start_profile_chip")
                     ) {
                         Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.VisibilityOff,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(26.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.browser_incognito_title),
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = primaryTextColor
-                            )
-                        }
-                        Text(
-                            text = stringResource(R.string.browser_incognito_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = secondaryTextColor,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        )
-                    }
-                }
-            }
-
-            // Floating Pill Search Capsule (always prominent)
-            item(key = "start_search_capsule") {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (useLightText) {
-                            Color(0xFF141A27).copy(alpha = (cardAlpha + 0.16f).coerceIn(0.45f, 0.94f))
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
-                        border = BorderStroke(
-                            width = if (searchFocused) 1.5.dp else 1.dp,
-                            color = when {
-                                searchFocused -> MaterialTheme.colorScheme.primary
-                                isIncognito -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
-                                else -> glassBorderColor
-                            }
-                        ),
-                        shadowElevation = 8.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(start = 18.dp, end = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
+                                imageVector = if (isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Shield,
                                 contentDescription = null,
                                 tint = if (isIncognito) {
                                     MaterialTheme.colorScheme.tertiary
                                 } else {
                                     MaterialTheme.colorScheme.primary
                                 },
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(16.dp)
                             )
-                            Box(modifier = Modifier.weight(1f)) {
-                                if (query.text.isEmpty()) {
-                                    Text(
-                                        text = stringResource(
-                                            R.string.browser_search_hint_format,
-                                            settings.searchEngine.displayName
-                                        ),
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = secondaryTextColor.copy(alpha = 0.85f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                BasicTextField(
-                                    value = query,
-                                    onValueChange = { incoming -> query = sanitizeUrlInput(incoming) },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                        color = primaryTextColor
-                                    ),
-                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Uri,
-                                        autoCorrectEnabled = false,
-                                        capitalization = KeyboardCapitalization.None,
-                                        imeAction = ImeAction.Go
-                                    ),
-                                    keyboardActions = KeyboardActions(
-                                        onGo = {
-                                            if (query.text.isNotBlank()) {
-                                                val target = query.text
-                                                query = TextFieldValue("")
-                                                focusManager.clearFocus()
-                                                onSearchSubmit(target)
-                                            }
-                                        }
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .onFocusChanged { searchFocused = it.isFocused }
-                                        .testTag("start_page_search_input")
-                                )
-                            }
-                            if (query.text.isNotBlank()) {
-                                IconButton(
-                                    onClick = { query = TextFieldValue("") },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = stringResource(R.string.browser_clear_url_cd),
-                                        tint = secondaryTextColor,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                Surface(
-                                    shape = CircleShape,
+                            Text(
+                                text = "${activeProfile.locale.flag} ${activeProfile.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = primaryTextColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (settings.desktopMode) {
+                                Text(
+                                    text = "• ПК",
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clickable {
-                                            val target = query.text
-                                            query = TextFieldValue("")
-                                            focusManager.clearFocus()
-                                            onSearchSubmit(target)
-                                        }
-                                        .testTag("start_page_search_submit")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                            contentDescription = stringResource(R.string.browser_forward_cd),
-                                            tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
+                } else {
+                    Spacer(modifier = Modifier.size(1.dp))
+                }
 
-                    if (searchFocused) {
-                        AddressSuggestionsPanel(
-                            query = query.text,
-                            bookmarks = bookmarks,
-                            history = history,
-                            onSelectSuggestion = { chosen ->
-                                query = TextFieldValue("")
-                                focusManager.clearFocus()
-                                onSearchSubmit(chosen)
-                            },
-                            onInsertText = { text ->
-                                query = TextFieldValue(text, TextRange(text.length))
-                            },
-                            onAppendToken = { token ->
-                                query = appendQuickUrlToken(query, token)
-                            }
+                Surface(
+                    shape = CircleShape,
+                    color = glassSurfaceColor,
+                    border = BorderStroke(1.dp, glassBorderColor),
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clickable(onClick = onOpenHistory)
+                        .testTag("start_history_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = stringResource(R.string.history_title),
+                            tint = primaryTextColor,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
+                }
+            }
+
+            // Incognito header banner
+            if (isIncognito) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VisibilityOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.browser_incognito_title),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = primaryTextColor
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.browser_incognito_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = secondaryTextColor,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                }
+            }
+
+            // Floating Pill Search Capsule (always prominent, delegates to main URL bar on tap)
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (useLightText) {
+                    Color(0xFF141A27).copy(alpha = (cardAlpha + 0.16f).coerceIn(0.45f, 0.94f))
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = when {
+                        isIncognito -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
+                        else -> glassBorderColor
+                    }
+                ),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onSearchCapsuleClick)
+                    .testTag("start_page_search_capsule")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = if (isIncognito) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.browser_search_hint_format,
+                            settings.searchEngine.displayName
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = secondaryTextColor.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
 
@@ -525,59 +421,51 @@ internal fun StartPageTableau(
                 when (widget.type) {
                     StartWidgetType.CLOCK -> {
                         if (!isIncognito) {
-                            item(key = "widget_clock") {
-                                ClockAndStatusWidget(
-                                    timeText = timeText,
-                                    dateText = dateText,
-                                    activeProfile = activeProfile,
-                                    detectedIp = weatherState?.detectedIp,
-                                    primaryColor = primaryTextColor,
-                                    secondaryColor = secondaryTextColor,
-                                    glassSurfaceColor = glassSurfaceColor,
-                                    glassBorderColor = glassBorderColor,
-                                    onClickProfile = onOpenProfileSheet
-                                )
-                            }
+                            ClockAndStatusWidget(
+                                timeText = timeText,
+                                dateText = dateText,
+                                activeProfile = activeProfile,
+                                detectedIp = weatherState?.detectedIp,
+                                primaryColor = primaryTextColor,
+                                secondaryColor = secondaryTextColor,
+                                glassSurfaceColor = glassSurfaceColor,
+                                glassBorderColor = glassBorderColor,
+                                onClickProfile = onOpenProfileSheet
+                            )
                         }
                     }
 
                     StartWidgetType.WEATHER -> {
                         if (!isIncognito) {
-                            item(key = "widget_weather") {
-                                WeatherWidgetCard(
-                                    weather = weatherState,
-                                    loading = weatherLoading,
-                                    error = weatherError,
-                                    glassSurfaceColor = glassSurfaceColor,
-                                    glassBorderColor = glassBorderColor,
-                                    primaryColor = primaryTextColor,
-                                    secondaryColor = secondaryTextColor,
-                                    onRefresh = { weatherRefreshNonce += 1 }
-                                )
-                            }
+                            WeatherWidgetCard(
+                                weather = weatherState,
+                                loading = weatherLoading,
+                                error = weatherError,
+                                glassSurfaceColor = glassSurfaceColor,
+                                glassBorderColor = glassBorderColor,
+                                primaryColor = primaryTextColor,
+                                secondaryColor = secondaryTextColor,
+                                onRefresh = { weatherRefreshNonce += 1 }
+                            )
                         }
                     }
 
                     StartWidgetType.BOOKMARKS -> {
-                        item(key = "widget_bookmarks") {
-                            BookmarksTableauSection(
-                                bookmarks = bookmarks,
-                                tileColor = glassSurfaceColor,
-                                borderColor = glassBorderColor,
-                                titleColor = primaryTextColor,
-                                secondaryColor = secondaryTextColor,
-                                onOpenBookmark = onOpenBookmark,
-                                onLongPressBookmark = { manageTileBookmark = it },
-                                onAddBookmarkClick = onAddBookmarkClick
-                            )
-                        }
+                        BookmarksTableauSection(
+                            bookmarks = bookmarks,
+                            tileColor = glassSurfaceColor,
+                            borderColor = glassBorderColor,
+                            titleColor = primaryTextColor,
+                            secondaryColor = secondaryTextColor,
+                            onOpenBookmark = onOpenBookmark,
+                            onLongPressBookmark = { manageTileBookmark = it },
+                            onAddBookmarkClick = onAddBookmarkClick
+                        )
                     }
                 }
             }
 
-            item(key = "start_bottom_spacer") {
-                Spacer(modifier = Modifier.height(16.dp))
-            }
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 

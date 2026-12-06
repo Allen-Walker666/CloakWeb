@@ -34,7 +34,7 @@ class ExampleRobolectricTest {
 
         val script = DeepMaskingScriptBuilder.buildInjectionScript(profile)
         assertTrue(script.contains("applyDeepMasking"))
-        assertTrue(script.contains("Europe/Berlin"))
+        assertTrue(script.contains("Europe/Berlin") || script.contains("Europe\\/Berlin"))
         assertTrue(script.contains("getHighEntropyValues"))
         assertTrue(script.contains("RTCPeerConnection"))
         assertTrue(script.contains("iceTransportPolicy"))
