@@ -34,9 +34,11 @@ object LanguagePreferences {
 
     private fun ensureInitialized(context: Context) {
         if (!initialized) {
-            val saved = context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_TARGET_LANGUAGE, null)
+            val saved = runCatching {
+                context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(KEY_TARGET_LANGUAGE, null)
+            }.getOrNull()
             if (!saved.isNullOrBlank()) {
                 _targetLanguageFlow.value = saved
             } else {
@@ -48,32 +50,38 @@ object LanguagePreferences {
 
     fun getTargetLanguage(context: Context): String {
         ensureInitialized(context)
-        val saved = context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_TARGET_LANGUAGE, null)
-        return saved?.takeIf { it.isNotBlank() } ?: "ru"
+        val saved = runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_TARGET_LANGUAGE, null)
+        }.getOrNull()
+        return saved?.takeIf { it.isNotBlank() } ?: _targetLanguageFlow.value.ifBlank { "ru" }
     }
 
     fun isTargetLanguageSet(context: Context): Boolean {
         ensureInitialized(context)
-        return context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .contains(KEY_TARGET_LANGUAGE)
+        return runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .contains(KEY_TARGET_LANGUAGE)
+        }.getOrDefault(false)
     }
 
     fun setTargetLanguage(context: Context, langCode: String) {
         val normalized = langCode.trim().lowercase().ifBlank { "ru" }
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_TARGET_LANGUAGE, normalized)
-            .apply()
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_TARGET_LANGUAGE, normalized)
+                .apply()
+        }
         _targetLanguageFlow.value = normalized
         initialized = true
     }
 
     fun getDefaultInitialLanguage(): String {
-        val sysLang = Locale.getDefault().language.lowercase()
+        val sysLang = runCatching { Locale.getDefault().language.lowercase() }.getOrDefault("ru")
         return if (SUPPORTED_LANGUAGES.any { it.code == sysLang }) sysLang else "ru"
     }
 

@@ -17,7 +17,6 @@ import android.webkit.URLUtil
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -331,7 +330,7 @@ fun BrowserScreen(
     val currentActiveTabUrl by rememberUpdatedState(activeTab.url)
 
     var showFirstRunLanguageDialog by remember {
-        mutableStateOf(!LanguagePreferences.isTargetLanguageSet(context))
+        mutableStateOf(runCatching { !LanguagePreferences.isTargetLanguageSet(context) }.getOrDefault(false))
     }
 
     if (showFirstRunLanguageDialog) {
@@ -1999,17 +1998,7 @@ fun BrowserScreen(
                         )
                     }
                     key(activeTab.id, activeProfile.id, state.profileSwitchNonce, poolRevision) {
-                        @OptIn(ExperimentalMaterial3Api::class)
-                        PullToRefreshBox(
-                            isRefreshing = activeTab.isLoading,
-                            onRefresh = {
-                                val currentHolder = sessionPool[activeTab.id]?.takeIf { !it.closed.get() }
-                                if (currentHolder != null) {
-                                    currentHolder.session.reload()
-                                } else {
-                                    onReload()
-                                }
-                            },
+                        Box(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             AndroidView(
@@ -2023,8 +2012,11 @@ fun BrowserScreen(
                                             !holder.closed.get() && holder.currentScrollY <= 0
                                         }
                                         onRefresh = {
-                                            if (!holder.closed.get()) {
-                                                holder.session.reload()
+                                            val currentHolder = sessionPool[activeTab.id]?.takeIf { !it.closed.get() }
+                                            if (currentHolder != null) {
+                                                currentHolder.session.reload()
+                                            } else {
+                                                onReload()
                                             }
                                         }
                                         val gv = GeckoView(ctx).apply {
@@ -2051,8 +2043,11 @@ fun BrowserScreen(
                                         !holder.closed.get() && holder.currentScrollY <= 0
                                     }
                                     container.onRefresh = {
-                                        if (!holder.closed.get()) {
-                                            holder.session.reload()
+                                        val currentHolder = sessionPool[activeTab.id]?.takeIf { !it.closed.get() }
+                                        if (currentHolder != null) {
+                                            currentHolder.session.reload()
+                                        } else {
+                                            onReload()
                                         }
                                     }
                                     val view = container.getChildAt(0) as? GeckoView

@@ -311,10 +311,21 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val stackTrace = android.util.Log.getStackTraceString(throwable)
+                getSharedPreferences("crash_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("last_crash", stackTrace)
+                    .commit()
+            }
+            defaultHandler?.uncaughtException(thread, throwable)
+        }
         CrashReporter.install(applicationContext)
-        GeckoEngineManager.setActivityDelegate(geckoActivityDelegate)
+        runCatching { GeckoEngineManager.setActivityDelegate(geckoActivityDelegate) }
         if (savedInstanceState == null) {
-            dispatchIncomingIntent(intent)
+            runCatching { dispatchIncomingIntent(intent) }
         }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -464,7 +475,14 @@ private fun CloakWebRoot(
             }
         }
     }
-    var pendingCrashReport by remember { mutableStateOf(CrashReporter.peekLastCrashReport(context)) }
+    var pendingCrashReport by remember {
+        mutableStateOf(
+            runCatching {
+                context.getSharedPreferences("crash_prefs", Context.MODE_PRIVATE)
+                    .getString("last_crash", null)?.trim()?.takeIf { it.isNotEmpty() }
+            }.getOrNull() ?: CrashReporter.peekLastCrashReport(context)
+        )
+    }
     val crashCopiedText = stringResource(R.string.crash_dialog_copied)
 
     // GitHub Releases self-update state
@@ -506,6 +524,12 @@ private fun CloakWebRoot(
                         }
                     }
                 }
+            } catch (t: Throwable) {
+                if (isManual) {
+                    viewModel.showMessage(
+                        context.getString(R.string.update_check_failed, t.localizedMessage ?: t.javaClass.simpleName)
+                    )
+                }
             } finally {
                 isCheckingUpdates = false
             }
@@ -514,7 +538,9 @@ private fun CloakWebRoot(
 
     // Background update check on app startup
     LaunchedEffect(Unit) {
-        triggerUpdateCheck(isManual = false)
+        runCatching {
+            triggerUpdateCheck(isManual = false)
+        }
     }
 
     CloakWebTheme(
@@ -547,12 +573,16 @@ private fun CloakWebRoot(
             if (crashReport != null) {
                 AlertDialog(
                     onDismissRequest = {
+                        runCatching {
+                            context.getSharedPreferences("crash_prefs", Context.MODE_PRIVATE)
+                                .edit().remove("last_crash").commit()
+                        }
                         CrashReporter.clearLastCrashReport(context)
                         pendingCrashReport = null
                     },
                     title = {
                         Text(
-                            text = stringResource(R.string.crash_dialog_title),
+                            text = "Отчёт об ошибке",
                             style = MaterialTheme.typography.titleLarge
                         )
                     },
@@ -609,6 +639,10 @@ private fun CloakWebRoot(
                     dismissButton = {
                         TextButton(
                             onClick = {
+                                runCatching {
+                                    context.getSharedPreferences("crash_prefs", Context.MODE_PRIVATE)
+                                        .edit().remove("last_crash").commit()
+                                }
                                 CrashReporter.clearLastCrashReport(context)
                                 pendingCrashReport = null
                             },

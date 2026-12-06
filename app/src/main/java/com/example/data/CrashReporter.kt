@@ -13,8 +13,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * SharedPreferences synchronously so it can be inspected and copied on next launch.
  */
 object CrashReporter {
-    private const val PREFS_NAME = "cloakweb_crash_log"
-    private const val KEY_LAST_CRASH = "last_uncaught_stacktrace"
+    private const val PREFS_NAME = "crash_prefs"
+    private const val KEY_LAST_CRASH = "last_crash"
+    private const val LEGACY_PREFS_NAME = "cloakweb_crash_log"
+    private const val LEGACY_KEY = "last_uncaught_stacktrace"
 
     private val installed = AtomicBoolean(false)
 
@@ -25,19 +27,9 @@ object CrashReporter {
 
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
-                val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-                val report = buildString {
-                    appendLine("CloakWeb Crash Report")
-                    appendLine("Time: $timestamp")
-                    appendLine("Thread: ${thread.name} (id=${thread.id})")
-                    appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
-                    appendLine("Exception: ${throwable.javaClass.name}: ${throwable.message.orEmpty()}")
-                    appendLine()
-                    append(Log.getStackTraceString(throwable))
-                }.take(24_000)
-
+                val stackTrace = Log.getStackTraceString(throwable)
                 val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                prefs.edit().putString(KEY_LAST_CRASH, report).commit()
+                prefs.edit().putString(KEY_LAST_CRASH, stackTrace).commit()
             } catch (_: Throwable) {
                 // Never throw inside the crash handler itself
             } finally {
@@ -48,13 +40,19 @@ object CrashReporter {
 
     fun peekLastCrashReport(context: Context): String? = runCatching {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.getSafeString(KEY_LAST_CRASH, "").trim().takeIf { it.isNotEmpty() }
+        val report = prefs.getString(KEY_LAST_CRASH, null)?.trim()?.takeIf { it.isNotEmpty() }
+        if (report != null) return@runCatching report
+
+        val legacyPrefs = context.applicationContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+        legacyPrefs.getString(LEGACY_KEY, null)?.trim()?.takeIf { it.isNotEmpty() }
     }.getOrNull()
 
     fun clearLastCrashReport(context: Context) {
         runCatching {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().remove(KEY_LAST_CRASH).apply()
+            prefs.edit().remove(KEY_LAST_CRASH).commit()
+            val legacyPrefs = context.applicationContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+            legacyPrefs.edit().remove(LEGACY_KEY).apply()
         }
     }
 }

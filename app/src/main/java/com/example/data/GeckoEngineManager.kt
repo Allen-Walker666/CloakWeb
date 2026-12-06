@@ -171,15 +171,38 @@ object GeckoEngineManager {
             runtimeSettingsBuilder.locales(locales)
         }
 
-        val created = GeckoRuntime.create(appContext, runtimeSettingsBuilder.build())
-        registerExtensionDelegates(created)
+        val created = try {
+            GeckoRuntime.create(appContext, runtimeSettingsBuilder.build())
+        } catch (t: Throwable) {
+            android.util.Log.e("GeckoEngineManager", "Failed to create GeckoRuntime with custom settings, falling back to basic settings", t)
+            try {
+                GeckoRuntime.create(appContext)
+            } catch (fallbackErr: Throwable) {
+                android.util.Log.e("GeckoEngineManager", "Critical: Failed to create GeckoRuntime with basic settings", fallbackErr)
+                throw fallbackErr
+            }
+        }
+
+        try {
+            registerExtensionDelegates(created)
+        } catch (t: Throwable) {
+            android.util.Log.e("GeckoEngineManager", "Failed to registerExtensionDelegates", t)
+        }
         activityDelegate?.let { delegate ->
             runCatching { created.activityDelegate = delegate }
         }
         runtime = created
         lastConfigSignature = buildRuntimeSignature(settings, activeProfile)
-        installBuiltInTextExtractor(created)
-        installBuiltInTranslator(created)
+        try {
+            installBuiltInTextExtractor(created)
+        } catch (t: Throwable) {
+            android.util.Log.e("GeckoEngineManager", "Failed to install built-in text extractor", t)
+        }
+        try {
+            installBuiltInTranslator(created)
+        } catch (t: Throwable) {
+            android.util.Log.e("GeckoEngineManager", "Failed to install built-in translator", t)
+        }
         return created
     }
 
@@ -236,7 +259,7 @@ object GeckoEngineManager {
     }
 
     private fun installBuiltInTextExtractor(rt: GeckoRuntime) {
-        runCatching {
+        try {
             rt.webExtensionController
                 .ensureBuiltIn(EXTRACTOR_EXTENSION_URI, EXTRACTOR_EXTENSION_ID)
                 .accept(
@@ -245,17 +268,21 @@ object GeckoEngineManager {
                             extractorExtension = ext
                             val snapshot = synchronized(attachedSessions) { attachedSessions.toList() }
                             snapshot.forEach { session ->
-                                bindMessageDelegateToSession(session, ext)
+                                runCatching { bindMessageDelegateToSession(session, ext) }
                             }
                         }
                     },
-                    { _ -> /* Fallback HTTP fetcher remains available */ }
+                    { err ->
+                        android.util.Log.w("GeckoEngineManager", "Extractor ensureBuiltIn rejected: $err")
+                    }
                 )
+        } catch (t: Throwable) {
+            android.util.Log.e("GeckoEngineManager", "Exception during installBuiltInTextExtractor", t)
         }
     }
 
     private fun installBuiltInTranslator(rt: GeckoRuntime) {
-        runCatching {
+        try {
             rt.webExtensionController
                 .installBuiltIn(TRANSLATOR_EXTENSION_URI)
                 .accept(
@@ -264,32 +291,47 @@ object GeckoEngineManager {
                             translatorExtension = ext
                             val snapshot = synchronized(translatorAttachedSessions) { translatorAttachedSessions.toList() }
                             snapshot.forEach { session ->
-                                bindTranslatorDelegateToSession(session, ext)
+                                runCatching { bindTranslatorDelegateToSession(session, ext) }
                             }
                         }
                     },
-                    { _ ->
-                        // Fallback to ensureBuiltIn with ID if installBuiltIn was already called
-                        rt.webExtensionController
-                            .ensureBuiltIn(TRANSLATOR_EXTENSION_URI, TRANSLATOR_EXTENSION_ID)
-                            .accept { ext ->
-                                if (ext != null) {
-                                    translatorExtension = ext
-                                    val snapshot = synchronized(translatorAttachedSessions) { translatorAttachedSessions.toList() }
-                                    snapshot.forEach { session ->
-                                        bindTranslatorDelegateToSession(session, ext)
+                    { installErr ->
+                        android.util.Log.w("GeckoEngineManager", "installBuiltIn translator rejected ($installErr), attempting ensureBuiltIn fallback")
+                        try {
+                            rt.webExtensionController
+                                .ensureBuiltIn(TRANSLATOR_EXTENSION_URI, TRANSLATOR_EXTENSION_ID)
+                                .accept(
+                                    { ext ->
+                                        if (ext != null) {
+                                            translatorExtension = ext
+                                            val snapshot = synchronized(translatorAttachedSessions) { translatorAttachedSessions.toList() }
+                                            snapshot.forEach { session ->
+                                                runCatching { bindTranslatorDelegateToSession(session, ext) }
+                                            }
+                                        }
+                                    },
+                                    { err2 ->
+                                        android.util.Log.e("GeckoEngineManager", "Translator ensureBuiltIn also failed: $err2")
                                     }
-                                }
-                            }
+                                )
+                        } catch (fallbackEx: Throwable) {
+                            android.util.Log.e("GeckoEngineManager", "Exception in translator ensureBuiltIn fallback", fallbackEx)
+                        }
                     }
                 )
+        } catch (t: Throwable) {
+            android.util.Log.e("GeckoEngineManager", "Exception during installBuiltInTranslator", t)
         }
     }
 
     fun attachTranslator(session: GeckoSession) {
-        translatorAttachedSessions.add(session)
-        translatorExtension?.let { ext ->
-            bindTranslatorDelegateToSession(session, ext)
+        runCatching {
+            translatorAttachedSessions.add(session)
+            translatorExtension?.let { ext ->
+                bindTranslatorDelegateToSession(session, ext)
+            }
+        }.onFailure { t ->
+            android.util.Log.e("GeckoEngineManager", "Failed to attachTranslator to session", t)
         }
     }
 
@@ -370,9 +412,13 @@ object GeckoEngineManager {
     }
 
     fun attachTextExtractor(session: GeckoSession) {
-        attachedSessions.add(session)
-        extractorExtension?.let { ext ->
-            bindMessageDelegateToSession(session, ext)
+        runCatching {
+            attachedSessions.add(session)
+            extractorExtension?.let { ext ->
+                bindMessageDelegateToSession(session, ext)
+            }
+        }.onFailure { t ->
+            android.util.Log.e("GeckoEngineManager", "Failed to attachTextExtractor to session", t)
         }
     }
 

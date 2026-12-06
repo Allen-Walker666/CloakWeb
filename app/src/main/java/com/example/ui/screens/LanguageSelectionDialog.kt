@@ -49,7 +49,7 @@ fun LanguageSelectionDialog(
     onDismissRequest: () -> Unit = {},
     onLanguageSelected: (String) -> Unit
 ) {
-    var selected by remember(initialLanguage) { mutableStateOf(initialLanguage) }
+    var selected by remember(initialLanguage) { mutableStateOf(initialLanguage.ifBlank { "ru" }) }
 
     AlertDialog(
         onDismissRequest = {
