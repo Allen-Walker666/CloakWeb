@@ -26,14 +26,19 @@ jobs:
       - name: Setup or restore persistent debug keystore
         run: |
           if [ ! -f .github/keystore/debug.keystore ]; then
-            mkdir -p .github/keystore
-            keytool -genkey -v -keystore .github/keystore/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add -f .github/keystore/debug.keystore
-            git commit -m "chore: save persistent debug keystore [skip ci]"
-            git pull --rebase || true
-            git push
+            LAST_KEY_COMMIT=$(git log --all -n 1 --pretty=format:%H -- .github/keystore/debug.keystore)
+            if [ -n "$LAST_KEY_COMMIT" ]; then
+              git checkout "$LAST_KEY_COMMIT" -- .github/keystore/debug.keystore
+            else
+              mkdir -p .github/keystore
+              keytool -genkey -v -keystore .github/keystore/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+              git config user.name "github-actions[bot]"
+              git config user.email "github-actions[bot]@users.noreply.github.com"
+              git add -f .github/keystore/debug.keystore
+              git commit -m "chore: save persistent debug keystore [skip ci]"
+              git pull --rebase || true
+              git push
+            fi
           fi
           cp .github/keystore/debug.keystore debug.keystore
 
