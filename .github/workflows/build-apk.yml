@@ -25,8 +25,6 @@ jobs:
 
       - name: Setup or restore persistent debug keystore
         run: |
-            - name: Setup or restore persistent debug keystore
-        run: |
           if [ ! -f .github/keystore/debug.keystore ]; then
             mkdir -p .github/keystore
             LAST_KEY_COMMIT=$(git log --diff-filter=AMR --all -n 1 --pretty=format:%H -- .github/keystore/debug.keystore)
@@ -44,7 +42,7 @@ jobs:
             git push || true
           fi
           cp .github/keystore/debug.keystore debug.keystore
-          
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
