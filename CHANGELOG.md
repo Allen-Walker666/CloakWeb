@@ -1,3 +1,6 @@
+## v1.43 (2026-12-07)
+- feat(translator): implement state management and filtering
+
 ## v1.42 (2026-12-06)
 - refactor: improve start page and browser input UI
 
