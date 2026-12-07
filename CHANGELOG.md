@@ -1,3 +1,6 @@
+## v1.47 (2026-12-07)
+- feat: implement JS-based pull-to-refresh
+
 ## v1.46 (2026-12-07)
 - feat(browser): implement web-to-native download handling
 
