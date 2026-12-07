@@ -1,3 +1,6 @@
+## v1.44 (2026-12-07)
+- refactor: migrate to DownloadManager for app updates
+
 ## v1.43 (2026-12-07)
 - feat(translator): implement state management and filtering
 
