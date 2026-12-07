@@ -338,6 +338,10 @@ object GeckoEngineManager {
     fun detachTranslator(session: GeckoSession) {
         translatorAttachedSessions.remove(session)
         translatorSessionPorts.remove(session)
+        resetSessionTranslationState(session)
+    }
+
+    fun resetSessionTranslationState(session: GeckoSession) {
         pendingTranslatorExtract.remove(session)?.cancel()
         pendingTranslatorApply.remove(session)?.cancel()
         pendingTranslatorRestore.remove(session)?.cancel()
@@ -624,6 +628,7 @@ object GeckoEngineManager {
      */
     suspend fun extractTranslatableNodes(
         session: GeckoSession,
+        targetLang: String = "ru",
         timeoutMs: Long = 4_000L
     ): List<TextNodeSegment> {
         var port = translatorSessionPorts[session]
@@ -631,8 +636,11 @@ object GeckoEngineManager {
             runCatching {
                 session.loadUri("javascript:window.dispatchEvent(new Event('cloakweb-translate-ping'));void(0);")
             }
-            delay(400L)
-            port = awaitTranslatorPort(session, 1_500L)
+            val startWait = System.currentTimeMillis()
+            while (port == null && System.currentTimeMillis() - startWait < 1_000L) {
+                kotlinx.coroutines.delay(100L)
+                port = translatorSessionPorts[session] ?: awaitTranslatorPort(session, 100L)
+            }
         }
         if (port == null) return emptyList()
 
@@ -640,6 +648,7 @@ object GeckoEngineManager {
         pendingTranslatorExtract[session] = deferred
         val payload = JSONObject().apply {
             put("action", "extract")
+            put("targetLang", targetLang)
         }
 
         var result: List<TextNodeSegment>? = try {
@@ -657,8 +666,12 @@ object GeckoEngineManager {
             runCatching {
                 session.loadUri("javascript:window.dispatchEvent(new Event('cloakweb-translate-ping'));void(0);")
             }
-            delay(400L)
-            port = translatorSessionPorts[session] ?: awaitTranslatorPort(session, 1_200L)
+            val retryWait = System.currentTimeMillis()
+            port = null
+            while (port == null && System.currentTimeMillis() - retryWait < 1_000L) {
+                kotlinx.coroutines.delay(100L)
+                port = translatorSessionPorts[session] ?: awaitTranslatorPort(session, 100L)
+            }
             if (port != null) {
                 deferred = CompletableDeferred()
                 pendingTranslatorExtract[session] = deferred
@@ -756,8 +769,9 @@ object GeckoEngineManager {
 
     suspend fun collectTranslatableTextNodes(
         session: GeckoSession,
+        targetLang: String = "ru",
         timeoutMs: Long = 4_000L
-    ): List<TextNodeSegment> = extractTranslatableNodes(session, timeoutMs)
+    ): List<TextNodeSegment> = extractTranslatableNodes(session, targetLang, timeoutMs)
 
     suspend fun applyTranslatedTextNodes(
         session: GeckoSession,

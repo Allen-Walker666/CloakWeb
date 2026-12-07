@@ -446,6 +446,31 @@ fun BrowserScreen(
     var poolRevision by remember { mutableIntStateOf(0) }
     var attachedGeckoView by remember { mutableStateOf<GeckoView?>(null) }
 
+    fun resetTabTranslationState(tabId: String) {
+        translatedTabs[tabId] = false
+        tabShowingOriginal[tabId] = false
+        translateBannerDismissed[tabId] = false
+        translateOfferDismissed[tabId] = false
+        detectedPageLanguages.remove(tabId)
+        if (translatingTabId == tabId) {
+            translatingTabId = null
+        }
+        val holder = sessionPool[tabId]
+        if (holder != null && !holder.closed.get()) {
+            GeckoEngineManager.resetSessionTranslationState(holder.session)
+        }
+    }
+
+    fun performReloadActiveTab() {
+        resetTabTranslationState(activeTab.id)
+        val currentHolder = sessionPool[activeTab.id]?.takeIf { !it.closed.get() }
+        if (currentHolder != null) {
+            currentHolder.session.reload()
+        } else {
+            onReload()
+        }
+    }
+
     // GeckoRuntime is created lazily on first web session open to keep cold Start Page launch fast
     // and avoid unnecessary native Gecko library loading while on the Start Page.
     LaunchedEffect(Unit) {
@@ -1103,6 +1128,9 @@ fun BrowserScreen(
             ) {
                 if (holder.closed.get()) return
                 if (!url.isNullOrBlank() && url != "about:blank" && !url.startsWith("data:")) {
+                    if (holder.currentUrl != url) {
+                        resetTabTranslationState(tabId)
+                    }
                     holder.currentUrl = url
                     holder.lastLoadedUrl = url
                 }
@@ -1148,10 +1176,7 @@ fun BrowserScreen(
                 if (!url.startsWith("data:") && url != "about:blank") {
                     holder.currentUrl = url
                     holder.lastLoadedUrl = url
-                    translatedTabs[tabId] = false
-                    if (translatingTabId == tabId) {
-                        translatingTabId = null
-                    }
+                    resetTabTranslationState(tabId)
                 }
                 holder.isLoading = true
                 holder.progress = 15
@@ -1714,7 +1739,10 @@ fun BrowserScreen(
         onShowMessage(translateInProgressMsg)
         coroutineScope.launch {
             try {
-                val segments = GeckoEngineManager.extractTranslatableNodes(holder.session)
+                val segments = GeckoEngineManager.extractTranslatableNodes(
+                    session = holder.session,
+                    targetLang = resolvedTargetLang
+                )
                 if (segments.isEmpty()) {
                     onShowMessage(translateEmptyMsg)
                     return@launch
@@ -1789,12 +1817,13 @@ fun BrowserScreen(
                     val savedTarget = LanguagePreferences.getTargetLanguage(context)
                     if (!detected.equals(savedTarget, ignoreCase = true) &&
                         translatedTabs[tabId] != true &&
-                        translatingTabId != tabId &&
-                        translateOfferDismissed[tabId] != true
+                        translatingTabId != tabId
                     ) {
                         val effectiveUrl = pageUrl.ifBlank { currentActiveTabUrl }
-                        if (isDomainAutoTranslated(effectiveUrl) && tabId == currentActiveTabId) {
+                        if (isDomainAutoTranslated(effectiveUrl)) {
                             toggleTranslateToTargetLanguage(forcedEnable = true, targetLangOverride = savedTarget)
+                        } else {
+                            translateOfferDismissed[tabId] = false
                         }
                     }
                 }
@@ -1806,10 +1835,15 @@ fun BrowserScreen(
         }
     }
 
-    // Reset detected language & offer dismissal when navigating to a new page in the tab
+    // Reset detected language & translation state when navigating to a new page in the tab
     LaunchedEffect(activeTab.id, activeTab.url) {
-        detectedPageLanguages.remove(activeTab.id)
-        translateOfferDismissed[activeTab.id] = false
+        resetTabTranslationState(activeTab.id)
+    }
+
+    LaunchedEffect(activeTab.id, activeTab.reloadNonce) {
+        if (activeTab.reloadNonce > 0L) {
+            resetTabTranslationState(activeTab.id)
+        }
     }
 
     // Auto-translate if the site domain is in autoTranslateDomains
@@ -1961,7 +1995,7 @@ fun BrowserScreen(
                                         onNavigateInput(addressFieldValue.text)
                                     },
                                     onClearInput = { addressFieldValue = TextFieldValue("") },
-                                    onReload = onReload,
+                                    onReload = { performReloadActiveTab() },
                                     onToggleBookmark = onToggleBookmark,
                                     onOpenTabs = onOpenTabsSheet,
                                     onSwipeNextTab = { onSwitchAdjacentTab(1) },
@@ -2041,7 +2075,7 @@ fun BrowserScreen(
                         onRestart = {
                             crashedTabs.remove(activeTab.id)
                             poolRevision += 1
-                            onReload()
+                            performReloadActiveTab()
                         },
                         modifier = Modifier.align(Alignment.Center)
                     )
@@ -2087,12 +2121,7 @@ fun BrowserScreen(
                                             !holder.closed.get() && holder.currentScrollY <= 0
                                         }
                                         onRefresh = {
-                                            val currentHolder = sessionPool[activeTab.id]?.takeIf { !it.closed.get() }
-                                            if (currentHolder != null) {
-                                                currentHolder.session.reload()
-                                            } else {
-                                                onReload()
-                                            }
+                                            performReloadActiveTab()
                                         }
                                         onPullProgress = { pull, _ ->
                                             pullOffsetPx = pull
@@ -2124,12 +2153,7 @@ fun BrowserScreen(
                                         !holder.closed.get() && holder.currentScrollY <= 0
                                     }
                                     container.onRefresh = {
-                                        val currentHolder = sessionPool[activeTab.id]?.takeIf { !it.closed.get() }
-                                        if (currentHolder != null) {
-                                            currentHolder.session.reload()
-                                        } else {
-                                            onReload()
-                                        }
+                                        performReloadActiveTab()
                                     }
                                     container.onPullProgress = { pull, _ ->
                                         pullOffsetPx = pull
@@ -2415,7 +2439,7 @@ fun BrowserScreen(
                                 onNavigateInput(addressFieldValue.text)
                             },
                             onClearInput = { addressFieldValue = TextFieldValue("") },
-                            onReload = onReload,
+                            onReload = { performReloadActiveTab() },
                             onToggleBookmark = onToggleBookmark,
                             onOpenTabs = onOpenTabsSheet,
                             onSwipeNextTab = { onSwitchAdjacentTab(1) },
@@ -2460,7 +2484,7 @@ fun BrowserScreen(
                                 }
                             },
                             onHome = onOpenStartPage,
-                            onReload = onReload,
+                            onReload = { performReloadActiveTab() },
                             onToggleBookmark = onToggleBookmark,
                             onOpenAiSheet = { showAiSheet = true },
                             onHistory = onOpenHistorySheet,
