@@ -1,4 +1,4 @@
-# CloakWeb (v1.44)
+# CloakWeb (v1.45)
 
 Нативный анонимный антидетект-браузер для Android на базе **Mozilla GeckoView** (Kotlin + Jetpack Compose).
 
@@ -8,7 +8,7 @@
 - Поддержка расширений Firefox (.xpi) и встроенный блокировщик трекеров
 - Встроенный переводчик страниц и мульти-провайдерный ИИ-помощник
 
-### Последнее обновление (v1.44):
-- refactor: migrate to DownloadManager for app updates
+### Последнее обновление (v1.45):
+- feat(translation): improve multi-frame translation support
 
 Полная история версий: [CHANGELOG.md](CHANGELOG.md)

@@ -1,3 +1,6 @@
+## v1.45 (2026-12-07)
+- feat(translation): improve multi-frame translation support
+
 ## v1.44 (2026-12-07)
 - refactor: migrate to DownloadManager for app updates
 
