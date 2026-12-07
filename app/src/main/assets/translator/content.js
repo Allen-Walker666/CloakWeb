@@ -7,6 +7,7 @@
   }
 
   let port = null;
+  let myFrameId = null;
   let isTranslating = false;
   let isShowingOriginal = false;
   let isConnecting = false;
@@ -29,8 +30,12 @@
 
   const TRACKED_ATTRS = ["placeholder", "title", "aria-label"];
 
+  const LETTERS_REGEX = /[a-zA-Zа-яА-ЯёЁ\u00C0-\u024F\u1E00-\u1EFF\u0400-\u04FF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0600-\u06FF\u0590-\u05FF\u0370-\u03FF\u0900-\u097F\u0E00-\u0E7F\u10A0-\u10FF\u0530-\u058F]/;
+  const LATIN_PAIR_REGEX = /[a-zA-Z]{2,}|[a-zA-Z\u00C0-\u024F\u1E00-\u1EFF]{2,}/;
+  const NON_CYRILLIC_SCRIPT_REGEX = /[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0600-\u06FF\u0590-\u05FF\u0370-\u03FF\u0900-\u097F\u0E00-\u0E7F\u10A0-\u10FF\u0530-\u058F]/;
+
   function hasLetters(str) {
-    return /[a-zA-Zа-яА-ЯёЁ\u00C0-\u024F\u0400-\u04FF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/.test(str);
+    return LETTERS_REGEX.test(str);
   }
 
   function isTextNeedingTranslation(str, targetLang) {
@@ -41,17 +46,13 @@
 
     const target = (targetLang || currentTargetLang || "ru").toLowerCase();
     if (target.startsWith("ru")) {
-      // If target is Russian:
-      // Collect only nodes containing Latin (at least 2 letters: /[a-zA-Z]{2,}/)
-      // or other non-Cyrillic scripts (CJK, Arabic, Hebrew, Greek, Hangul, Kana).
-      // Skip already Russian strings (Cyrillic, digits, punctuation).
-      const hasLatin = /[a-zA-Z]{2,}/.test(trimmed);
-      const hasOtherForeign = /[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0600-\u06FF\u0590-\u05FF\u0370-\u03FF]/.test(trimmed);
-      return hasLatin || hasOtherForeign;
+      // For Russian target: collect ALL visible nodes/attributes containing at least
+      // 2 consecutive Latin letters (/[a-zA-Z]{2,}/ including accented Latin) or any
+      // non-Cyrillic alphabet symbols — even on mixed pages whose UI is already Russian.
+      return LATIN_PAIR_REGEX.test(trimmed) || NON_CYRILLIC_SCRIPT_REGEX.test(trimmed);
     } else if (target.startsWith("en")) {
-      // If target is English:
-      // Collect strings with Cyrillic, CJK, Arabic, or accented Latin (e.g. Czech/French/German).
-      const hasForeign = /[а-яА-ЯёЁ\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0600-\u06FF\u00C0-\u024F]/.test(trimmed);
+      // For English target: collect strings with Cyrillic, CJK, Arabic, Hebrew, Greek, accented Latin, etc.
+      const hasForeign = /[а-яА-ЯёЁ\u0400-\u04FF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0600-\u06FF\u0590-\u05FF\u0370-\u03FF\u0900-\u097F\u0E00-\u0E7F\u00C0-\u024F\u1E00-\u1EFF]/.test(trimmed);
       return hasForeign;
     }
     // For other target languages, require letters
@@ -61,10 +62,25 @@
   function isElementVisible(el) {
     if (!el || !el.isConnected) return false;
     try {
+      if (el.hidden) return false;
+      if (el.closest && el.closest("[hidden]")) return false;
       const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
-      if (!style) return true;
-      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
-        return false;
+      if (style) {
+        if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+          return false;
+        }
+      }
+      // Check ancestor chain for hidden dropdown/menu containers (display:none does not inherit in getComputedStyle)
+      let ancestor = el.parentElement;
+      let depth = 0;
+      while (ancestor && ancestor !== document.body && depth < 12) {
+        if (ancestor.hidden) return false;
+        const aStyle = window.getComputedStyle ? window.getComputedStyle(ancestor) : null;
+        if (aStyle && (aStyle.display === "none" || aStyle.visibility === "hidden" || aStyle.opacity === "0")) {
+          return false;
+        }
+        ancestor = ancestor.parentElement;
+        depth++;
       }
       return true;
     } catch (_) {
@@ -96,7 +112,11 @@
       const existingId = textNodeIds.get(node);
       const existing = nodeMap.get(existingId);
       if (existing && !existing.translated && !translatedNodes.has(node)) {
-        return { id: existingId, text: existing.orig.trim() };
+        const currentVal = node.nodeValue || "";
+        if (currentVal.trim().length > 0) {
+          existing.orig = currentVal;
+          return { id: existingId, text: currentVal.trim() };
+        }
       }
       return null;
     }
@@ -127,12 +147,20 @@
 
     for (let i = 0; i < TRACKED_ATTRS.length; i++) {
       const attr = TRACKED_ATTRS[i];
-      if (attrMap.has(attr)) continue;
-
       const val = el.getAttribute(attr);
       if (!val) continue;
       const trimmed = val.trim();
       if (!isTextNeedingTranslation(trimmed, targetLang)) continue;
+
+      if (attrMap.has(attr)) {
+        const existingId = attrMap.get(attr);
+        const existing = nodeMap.get(existingId);
+        if (existing && !existing.translated) {
+          existing.orig = val;
+          itemsList.push({ id: existingId, text: trimmed });
+        }
+        continue;
+      }
 
       const id = ++nodeIdCounter;
       attrMap.set(attr, id);
@@ -151,6 +179,7 @@
   }
 
   function extractAll(maxNodes, targetLang) {
+    // Never block extraction based on document.documentElement.lang matching targetLang
     const lang = targetLang || currentTargetLang || "ru";
     const items = [];
     if (!document.body) return items;
@@ -190,7 +219,7 @@
 
   let observer = null;
   let debounceTimer = null;
-  let pendingAddedRoots = [];
+  let pendingAddedRoots = new Set();
 
   function startObserver() {
     if (observer) return;
@@ -205,7 +234,7 @@
         if (mut.type === "childList") {
           if (mut.addedNodes && mut.addedNodes.length > 0) {
             for (let j = 0; j < mut.addedNodes.length; j++) {
-              pendingAddedRoots.push(mut.addedNodes[j]);
+              pendingAddedRoots.add(mut.addedNodes[j]);
             }
             hasAdditions = true;
           }
@@ -223,26 +252,39 @@
                     entry.orig = target.nodeValue;
                     entry.translated = null;
                     entry.lastAppliedValue = null;
-                    pendingAddedRoots.push(target);
+                    translatedNodes.delete(target);
+                    pendingAddedRoots.add(target);
                     hasAdditions = true;
                   }
                 }
               }
             } else if (isTextNodeVisible(target, currentTargetLang)) {
-              pendingAddedRoots.push(target);
+              pendingAddedRoots.add(target);
               hasAdditions = true;
             }
+          }
+        } else if (mut.type === "attributes") {
+          const target = mut.target;
+          if (target && target.nodeType === Node.ELEMENT_NODE && isElementVisible(target)) {
+            pendingAddedRoots.add(target);
+            hasAdditions = true;
           }
         }
       }
 
       if (hasAdditions) {
         if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(processPendingMutations, 300);
+        debounceTimer = setTimeout(processPendingMutations, 200);
       }
     });
 
-    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["style", "class", "hidden", "aria-hidden"]
+    });
   }
 
   function stopObserver() {
@@ -254,27 +296,35 @@
       clearTimeout(debounceTimer);
       debounceTimer = null;
     }
-    pendingAddedRoots = [];
+    pendingAddedRoots.clear();
   }
 
   function processPendingMutations() {
     if (!isTranslating) {
-      pendingAddedRoots = [];
+      pendingAddedRoots.clear();
       return;
     }
-    const roots = pendingAddedRoots.slice();
-    pendingAddedRoots = [];
+    const roots = Array.from(pendingAddedRoots);
+    pendingAddedRoots.clear();
     if (roots.length === 0) return;
 
     const newItems = [];
+    const seenIds = new Set();
+
+    function pushUnique(item) {
+      if (item && !seenIds.has(item.id)) {
+        seenIds.add(item.id);
+        newItems.push(item);
+      }
+    }
+
     for (let r = 0; r < roots.length; r++) {
       const root = roots[r];
       if (!root || !root.isConnected) continue;
 
       if (root.nodeType === Node.TEXT_NODE) {
         if (isTextNodeVisible(root, currentTargetLang)) {
-          const item = registerTextNode(root);
-          if (item) newItems.push(item);
+          pushUnique(registerTextNode(root));
         }
       } else if (root.nodeType === Node.ELEMENT_NODE) {
         try {
@@ -289,23 +339,33 @@
           );
           let cur;
           while ((cur = walker.nextNode())) {
-            const item = registerTextNode(cur);
-            if (item) newItems.push(item);
+            pushUnique(registerTextNode(cur));
           }
         } catch (_) {}
 
         try {
-          registerAttributes(root, newItems, currentTargetLang);
+          const attrItems = [];
+          registerAttributes(root, attrItems, currentTargetLang);
           const children = root.querySelectorAll("[placeholder], [title], [aria-label]");
           for (let c = 0; c < children.length; c++) {
-            registerAttributes(children[c], newItems, currentTargetLang);
+            registerAttributes(children[c], attrItems, currentTargetLang);
+          }
+          for (let a = 0; a < attrItems.length; a++) {
+            pushUnique(attrItems[a]);
           }
         } catch (_) {}
       }
     }
 
     if (newItems.length > 0 && port) {
-      port.postMessage({ action: "extracted", items: newItems, dynamic: true });
+      try {
+        port.postMessage({
+          action: "extracted",
+          items: newItems,
+          dynamic: true,
+          frameId: myFrameId
+        });
+      } catch (_) {}
     }
   }
 
@@ -317,11 +377,11 @@
       if (isTranslating) {
         recheckAndEnforceTranslations();
       }
-    }, 800);
+    }, 600);
   }
 
   function recheckAndEnforceTranslations() {
-    if (!isTranslating) return;
+    if (!isTranslating || !document.body) return;
 
     if (!isShowingOriginal) {
       for (const entry of nodeMap.values()) {
@@ -351,6 +411,13 @@
         if (!textNodeIds.has(cur)) {
           const item = registerTextNode(cur);
           if (item) newItems.push(item);
+        } else {
+          const existingId = textNodeIds.get(cur);
+          const existing = nodeMap.get(existingId);
+          if (existing && !existing.translated && !translatedNodes.has(cur)) {
+            const item = registerTextNode(cur);
+            if (item) newItems.push(item);
+          }
         }
       }
     } catch (_) {}
@@ -363,7 +430,14 @@
     } catch (_) {}
 
     if (newItems.length > 0 && port) {
-      port.postMessage({ action: "extracted", items: newItems, dynamic: true });
+      try {
+        port.postMessage({
+          action: "extracted",
+          items: newItems,
+          dynamic: true,
+          frameId: myFrameId
+        });
+      } catch (_) {}
     }
   }
 
@@ -416,6 +490,7 @@
     let count = 0;
     for (const entry of nodeMap.values()) {
       try {
+        entry.translated = null;
         entry.lastAppliedValue = null;
         if (entry.type === "text") {
           if (entry.node && entry.node.isConnected) {
@@ -479,6 +554,29 @@
   function handleMessage(msg) {
     if (!msg || typeof msg !== "object") return;
     const action = msg.action;
+    const reqId = msg.requestId || "";
+
+    if (action === "init") {
+      if (msg.frameId !== undefined && msg.frameId !== null) {
+        myFrameId = msg.frameId;
+      }
+      if (msg.targetLang && msg.targetLang !== currentTargetLang) {
+        currentTargetLang = msg.targetLang;
+        if (!isTranslating) {
+          scheduleLanguageDetection(250);
+        }
+      }
+      return;
+    }
+
+    if (msg.frameId !== undefined && msg.frameId !== null) {
+      if (myFrameId === null) {
+        myFrameId = msg.frameId;
+      } else if (action === "apply" && msg.frameId !== myFrameId) {
+        // Strict frame isolation: never apply another frame's batch
+        return;
+      }
+    }
 
     if (action === "extract") {
       if (msg.targetLang) {
@@ -489,7 +587,15 @@
       const items = extractAll(null, currentTargetLang);
       startObserver();
       if (port) {
-        port.postMessage({ action: "extracted", items: items, dynamic: false });
+        try {
+          port.postMessage({
+            action: "extracted",
+            items: items,
+            dynamic: !!msg.dynamic,
+            frameId: myFrameId,
+            requestId: reqId
+          });
+        } catch (_) {}
       }
     } else if (action === "apply") {
       isTranslating = true;
@@ -497,22 +603,48 @@
       startObserver();
       const count = applyTranslations(msg.translations);
       if (port) {
-        port.postMessage({ action: "applied", count: count });
+        try {
+          port.postMessage({
+            action: "applied",
+            count: count,
+            frameId: myFrameId,
+            requestId: reqId
+          });
+        } catch (_) {}
       }
     } else if (action === "restore") {
       const count = restoreAll();
       if (port) {
-        port.postMessage({ action: "restored", count: count });
+        try {
+          port.postMessage({
+            action: "restored",
+            count: count,
+            frameId: myFrameId,
+            requestId: reqId
+          });
+        } catch (_) {}
       }
     } else if (action === "show_original") {
       showOriginalOnly();
       if (port) {
-        port.postMessage({ action: "mode_switched", mode: "original" });
+        try {
+          port.postMessage({
+            action: "mode_switched",
+            mode: "original",
+            frameId: myFrameId
+          });
+        } catch (_) {}
       }
     } else if (action === "show_translated") {
       showTranslatedOnly();
       if (port) {
-        port.postMessage({ action: "mode_switched", mode: "translated" });
+        try {
+          port.postMessage({
+            action: "mode_switched",
+            mode: "translated",
+            frameId: myFrameId
+          });
+        } catch (_) {}
       }
     }
   }
@@ -557,6 +689,41 @@
     }
   }
 
+  function extractVisibleForeignSample(maxLen, targetLang) {
+    try {
+      if (!document.body) return "";
+      const walker = document.createTreeWalker(
+        document.body,
+        NodeFilter.SHOW_TEXT,
+        {
+          acceptNode: function (node) {
+            if (!node || !node.nodeValue) return NodeFilter.FILTER_SKIP;
+            const t = node.nodeValue.trim();
+            if (!isTextNeedingTranslation(t, targetLang)) return NodeFilter.FILTER_SKIP;
+            const p = node.parentElement;
+            if (!p || !isElementVisible(p)) return NodeFilter.FILTER_SKIP;
+            const tag = (p.tagName || "").toUpperCase();
+            if (IGNORED_TAGS.has(tag)) return NodeFilter.FILTER_SKIP;
+            if (p.closest && p.closest('[translate="no"], .notranslate')) return NodeFilter.FILTER_SKIP;
+            return NodeFilter.FILTER_ACCEPT;
+          }
+        }
+      );
+      let sample = "";
+      let n;
+      while ((n = walker.nextNode())) {
+        const text = n.nodeValue ? n.nodeValue.trim() : "";
+        if (text.length > 0) {
+          sample += (sample ? " " : "") + text;
+          if (sample.length >= maxLen) break;
+        }
+      }
+      return sample.slice(0, maxLen);
+    } catch (_) {
+      return "";
+    }
+  }
+
   function detectAndSendLanguage() {
     if (isTranslating) return;
     try {
@@ -573,34 +740,30 @@
     let reportedLang = htmlLang;
     let reportedSample = textSample;
 
-    // Mixed language support:
-    // Even if htmlLang matches targetLang (e.g. "ru"), but document.body contains > 120 foreign characters
-    // (e.g. an English paragraph with [a-zA-Z] >= 120), report foreign language so browser suggests translation!
+    // Mixed-language page handling (e.g. addons.mozilla.org/ru/... with foreign extension descriptions):
+    // Never hardcode "en" as the detected language — instead send a clean foreign text sample
+    // with empty htmlLang so native LanguageDetector identifies the real language via Google Translate.
     const target = (currentTargetLang || "ru").toLowerCase();
+    const htmlMatchesTarget = htmlLang && htmlLang.toLowerCase().split(/[-_]/)[0] === target.split(/[-_]/)[0];
+
     if (target.startsWith("ru")) {
-      const fullText = (document.body && document.body.innerText) ? document.body.innerText : textSample;
-      const latinLetters = (fullText.match(/[a-zA-Z]/g) || []).length;
-      if (latinLetters >= 120) {
-        reportedLang = "en";
-        const latinWords = fullText.split(/\s+/).filter(function (w) { return /[a-zA-Z]{2,}/.test(w); }).slice(0, 80).join(" ");
-        if (latinWords.length >= 30) {
-          reportedSample = latinWords.slice(0, 400);
-        }
-      } else {
-        const cjkChars = (fullText.match(/[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/g) || []).length;
-        if (cjkChars >= 30) {
-          reportedLang = "zh";
-        }
+      const foreignSample = extractVisibleForeignSample(400, target);
+      const latinChars = (foreignSample.match(/[a-zA-Z\u00C0-\u024F\u1E00-\u1EFF]/g) || []).length;
+      const nonCyrillicChars = (foreignSample.match(NON_CYRILLIC_SCRIPT_REGEX) || []).length;
+      const hasSignificantForeign = latinChars >= 60 || nonCyrillicChars >= 20;
+
+      if (htmlMatchesTarget && hasSignificantForeign) {
+        reportedLang = "";
+        reportedSample = foreignSample;
+      } else if (!htmlLang && hasSignificantForeign) {
+        reportedSample = foreignSample;
       }
     } else if (target.startsWith("en")) {
-      const fullText = (document.body && document.body.innerText) ? document.body.innerText : textSample;
-      const cyrillicLetters = (fullText.match(/[а-яА-ЯёЁ]/g) || []).length;
-      if (cyrillicLetters >= 120) {
-        reportedLang = "ru";
-        const cyrillicWords = fullText.split(/\s+/).filter(function (w) { return /[а-яА-ЯёЁ]{2,}/.test(w); }).slice(0, 80).join(" ");
-        if (cyrillicWords.length >= 30) {
-          reportedSample = cyrillicWords.slice(0, 400);
-        }
+      const foreignSample = extractVisibleForeignSample(400, target);
+      const foreignChars = (foreignSample.match(/[а-яА-ЯёЁ\u0400-\u04FF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0600-\u06FF\u00C0-\u024F]/g) || []).length;
+      if (htmlMatchesTarget && foreignChars >= 60) {
+        reportedLang = "";
+        reportedSample = foreignSample;
       }
     }
 
@@ -646,6 +809,7 @@
         port.onMessage.addListener(handleMessage);
         port.onDisconnect.addListener(function () {
           port = null;
+          myFrameId = null;
           isConnecting = false;
           setTimeout(function () {
             if (!port) {
@@ -654,7 +818,7 @@
           }, 800);
         });
 
-        // Flush pending language report as soon as port connects!
+        // Flush pending language report as soon as port connects
         if (pendingLanguageReport) {
           try {
             port.postMessage(pendingLanguageReport);

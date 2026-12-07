@@ -45,15 +45,46 @@ object LanguageDetector {
     }
 
     /**
-     * Full language detection combining local heuristics and a lightweight Google Translate detection call if needed.
+     * Full language detection prioritizing Google Translate's `translate_a/single` detected source code
+     * (root JSON array index 2, e.g. "cs", "de", "en") so the translate offer banner always displays
+     * the real page language rather than defaulting to English.
      */
-    suspend fun detectLanguage(htmlLang: String?, textSample: String?): String? {
-        val local = detectLanguageLocal(htmlLang, textSample)
-        if (local != null) return local
-
+    suspend fun detectLanguage(
+        htmlLang: String?,
+        textSample: String?,
+        targetLang: String = "ru"
+    ): String? {
         val text = textSample?.trim().orEmpty()
-        if (text.length < 15) return null
-        return detectLanguageOnline(text)
+        val cleanTarget = LanguagePreferences.normalizeLangCode(targetLang).ifBlank { "ru" }
+        val cleanHtml = LanguagePreferences.normalizeLangCode(htmlLang)
+            .takeIf { it.length in 2..3 && it !in GENERIC_LANG_CODES && it.all { ch -> ch in 'a'..'z' } }
+
+        if (text.length < 12) {
+            return cleanHtml ?: detectByScript(text)
+        }
+
+        // Fast-path: if page text is purely in the user's target Cyrillic script with minimal foreign text,
+        // skip the network call.
+        val scriptLang = detectByScript(text)
+        if (scriptLang != null && scriptLang.equals(cleanTarget, ignoreCase = true)) {
+            val latinChars = text.count { it in 'A'..'Z' || it in 'a'..'z' || it in '\u00C0'..'\u024F' }
+            val otherForeign = text.count {
+                it in '\u4E00'..'\u9FFF' || it in '\u3040'..'\u30FF' ||
+                    it in '\uAC00'..'\uD7AF' || it in '\u0600'..'\u06FF' ||
+                    it in '\u0590'..'\u05FF' || it in '\u0370'..'\u03FF'
+            }
+            if (latinChars < 30 && otherForeign < 10) {
+                return scriptLang
+            }
+        }
+
+        // Authoritative detection via Google Translate translate_a/single (root array index 2)
+        val online = detectLanguageOnline(text, cleanTarget)
+        if (!online.isNullOrBlank()) {
+            return online
+        }
+
+        return detectLanguageLocal(htmlLang, text)
     }
 
     private fun detectByScript(text: String): String? {
@@ -66,7 +97,7 @@ object LanguageDetector {
         val arabicCount = text.count { it in '\u0600'..'\u06FF' }
         val hebrewCount = text.count { it in '\u0590'..'\u05FF' }
         val greekCount = text.count { it in '\u0370'..'\u03FF' }
-        val latinCount = text.count { it in 'A'..'Z' || it in 'a'..'z' }
+        val latinCount = text.count { it in 'A'..'Z' || it in 'a'..'z' || it in '\u00C0'..'\u024F' }
 
         if (hangulCount >= 4) return "ko"
         if (kanaCount >= 3) return "ja"
@@ -94,15 +125,19 @@ object LanguageDetector {
         val words = text.lowercase().split(Regex("[^\\p{L}]+")).filter { it.length >= 2 }
         if (words.size < 3) return null
 
+        val csChars = text.count { it in "ěščřžýůĚŠČŘŽÝŮ" }
+        val csWords = setOf("je", "se", "na", "že", "pro", "jsou", "jako", "ale", "tak", "který", "která", "nebo", "při", "podle", "více", "vše")
         val deWords = setOf("und", "der", "die", "das", "nicht", "ist", "sie", "für", "mit", "eine", "einer", "einem", "auch", "sind", "werden")
         val frWords = setOf("les", "des", "dans", "pour", "une", "avec", "est", "sur", "qui", "que", "cette", "mais", "vous", "nous", "pas")
         val esWords = setOf("los", "las", "para", "como", "con", "una", "del", "por", "que", "este", "esta", "más", "pero", "sobre", "entre")
-        val itWords = setOf("della", "delle", "degli", "questo", "questa", "sono", "anche", "nella", "come", "degli", "tutto", "più")
+        val itWords = setOf("della", "delle", "degli", "questo", "questa", "sono", "anche", "nella", "come", "tutto", "più")
         val ptWords = setOf("para", "como", "uma", "dos", "das", "não", "mais", "você", "pelo", "pela", "sobre", "também")
         val plWords = setOf("jest", "nie", "się", "oraz", "przez", "jako", "tylko", "które", "który", "wszystkie")
         val enWords = setOf("the", "and", "that", "have", "for", "not", "with", "you", "this", "but", "from", "they", "been", "are", "was", "your")
 
+        val csScore = words.count { it in csWords } + if (csChars >= 2) 2 else 0
         val scores = listOf(
+            "cs" to csScore,
             "de" to words.count { it in deWords },
             "fr" to words.count { it in frWords },
             "es" to words.count { it in esWords },
@@ -115,23 +150,40 @@ object LanguageDetector {
         return if (best.second >= 2) best.first else null
     }
 
-    suspend fun detectLanguageOnline(textSample: String): String? = withContext(Dispatchers.IO) {
-        val sample = textSample.take(180).trim()
+    /**
+     * Parses the detected source language ISO code from Google Translate's `translate_a/single` JSON response
+     * (element at index 2 of the root JSON array, e.g. `"cs"`, `"en"`, `"de"`, `"zh-CN"` -> `"zh"`).
+     */
+    fun parseDetectedLanguageFromGoogleJson(body: String): String? {
+        if (body.isBlank()) return null
+        return runCatching {
+            val root = JSONArray(body)
+            val raw = root.optString(2, "")
+            val detected = LanguagePreferences.normalizeLangCode(raw)
+            if (detected.length in 2..3 && detected !in GENERIC_LANG_CODES && detected.all { it in 'a'..'z' }) {
+                detected
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    suspend fun detectLanguageOnline(textSample: String, targetLang: String = "ru"): String? = withContext(Dispatchers.IO) {
+        val sample = textSample.take(220).trim()
         if (sample.isBlank()) return@withContext null
+        val tl = LanguagePreferences.normalizeLangCode(targetLang).ifBlank { "ru" }
         runCatching {
-            val urlStr = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${Uri.encode(sample)}"
+            val urlStr = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${Uri.encode(tl)}&dt=t&q=${Uri.encode(sample)}"
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 3000
-                readTimeout = 3500
+                connectTimeout = 3500
+                readTimeout = 4000
                 setRequestProperty("User-Agent", "Mozilla/5.0")
             }
             try {
                 if (conn.responseCode in 200..299) {
                     val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    val root = JSONArray(body)
-                    val detected = LanguagePreferences.normalizeLangCode(root.optString(2, ""))
-                    if (detected.length == 2) return@withContext detected
+                    return@withContext parseDetectedLanguageFromGoogleJson(body)
                 }
                 null
             } finally {

@@ -52,4 +52,17 @@ class ExampleRobolectricTest {
         )
         assertNotNull(CloakViewModel.normalizeAndValidateUrl("https://amiunique.org"))
     }
+
+    @Test
+    fun `language detector parses Google Translate source language code at index 2`() {
+        val czechJson = """[[["Новости","Zprávy",null,null,1]],null,"cs",null,null,null,1.0]"""
+        val germanJson = """[[["Привет","Hallo",null,null,1]],null,"de"]"""
+        val englishJson = """[[["Привет","Hello",null,null,1]],null,"en"]"""
+        val chineseJson = """[[["Привет","你好",null,null,1]],null,"zh-CN"]"""
+
+        assertEquals("cs", com.example.data.LanguageDetector.parseDetectedLanguageFromGoogleJson(czechJson))
+        assertEquals("de", com.example.data.LanguageDetector.parseDetectedLanguageFromGoogleJson(germanJson))
+        assertEquals("en", com.example.data.LanguageDetector.parseDetectedLanguageFromGoogleJson(englishJson))
+        assertEquals("zh", com.example.data.LanguageDetector.parseDetectedLanguageFromGoogleJson(chineseJson))
+    }
 }

@@ -372,6 +372,11 @@ fun BrowserScreen(
     }
     val currentTargetLanguage by rememberUpdatedState(targetLanguage)
     val currentActiveTabUrl by rememberUpdatedState(activeTab.url)
+    val currentActiveTabIsLoading by rememberUpdatedState(activeTab.isLoading)
+
+    LaunchedEffect(targetLanguage) {
+        GeckoEngineManager.defaultTargetLanguage = targetLanguage
+    }
 
     var showFirstRunLanguageDialog by remember {
         mutableStateOf(runCatching { !LanguagePreferences.isTargetLanguageSet(context) }.getOrDefault(false))
@@ -1392,7 +1397,7 @@ fun BrowserScreen(
         attachSessionDelegates(tabId, holder)
         session.open(runtime)
         GeckoEngineManager.attachTextExtractor(session)
-        GeckoEngineManager.attachTranslator(session)
+        GeckoEngineManager.attachTranslator(session, tabId)
         sessionPool[tabId] = holder
         return holder
     }
@@ -1403,7 +1408,7 @@ fun BrowserScreen(
             if (!holder.closed.get() && holder.session.isOpen) {
                 attachSessionDelegates(tabId, holder)
                 GeckoEngineManager.attachTextExtractor(holder.session)
-                GeckoEngineManager.attachTranslator(holder.session)
+                GeckoEngineManager.attachTranslator(holder.session, tabId)
             }
         }
     }
@@ -1794,7 +1799,11 @@ fun BrowserScreen(
         }
     }
 
-    fun toggleTranslateToTargetLanguage(forcedEnable: Boolean? = null, targetLangOverride: String? = null) {
+    fun toggleTranslateToTargetLanguage(
+        forcedEnable: Boolean? = null,
+        targetLangOverride: String? = null,
+        isAutoTranslate: Boolean = false
+    ) {
         val tabId = currentActiveTabId
         val url = currentActiveTabUrl
         if (!isHttpOrHttps(url)) return
@@ -1805,7 +1814,7 @@ fun BrowserScreen(
         val isCurrentlyTranslated = translatedTabs[tabId] == true
         val shouldEnable = forcedEnable ?: !isCurrentlyTranslated
 
-        // Turn OFF: restore original text nodes from in-page cache without reloading the page
+        // Turn OFF: restore original text nodes across all active ports without reloading the page
         if (!shouldEnable) {
             coroutineScope.launch {
                 GeckoEngineManager.restoreSessionOriginalText(holder.session)
@@ -1817,15 +1826,17 @@ fun BrowserScreen(
             return
         }
 
-        // Turn ON: collect visible DOM Text nodes and attributes, fast batch-translate via Google Translate,
-        // and apply translations directly back into DOM
+        // Turn ON: collect visible DOM Text nodes and attributes from ALL active ports (main page + iframes),
+        // fast batch-translate via Google Translate, and route each batch strictly back to its originating port.
         val resolvedTargetLang = targetLangOverride ?: currentTargetLanguage
         val targetToName = LanguagePreferences.getLanguageToDisplayName(resolvedTargetLang)
         translatingTabId = tabId
         tabShowingOriginal[tabId] = false
         translateBannerDismissed[tabId] = false
         translateOfferDismissed[tabId] = true
-        onShowMessage(translateInProgressMsg)
+        if (!isAutoTranslate) {
+            onShowMessage(translateInProgressMsg)
+        }
         coroutineScope.launch {
             try {
                 val segments = GeckoEngineManager.extractTranslatableNodes(
@@ -1833,45 +1844,66 @@ fun BrowserScreen(
                     targetLang = resolvedTargetLang
                 )
                 if (segments.isEmpty()) {
-                    onShowMessage(translateEmptyMsg)
+                    val isStillLoading = holder.isLoading ||
+                        (tabId == currentActiveTabId && currentActiveTabIsLoading)
+                    if (!isAutoTranslate && !isStillLoading) {
+                        onShowMessage(translateEmptyMsg)
+                    }
                     return@launch
                 }
 
-                var totalApplied = 0
-                val fullMap = PageTranslatorEngine.translateSegmentsFast(
+                val totalApplied = java.util.concurrent.atomic.AtomicInteger(0)
+                val fullByFrame = PageTranslatorEngine.translateSegmentsByFrame(
                     segments = segments,
                     targetLang = resolvedTargetLang,
-                    onBatchReady = { batchMap ->
+                    onSourceLanguageDetected = { detectedSrc ->
+                        if (detectedSrc.isNotBlank() && !detectedSrc.equals(resolvedTargetLang, ignoreCase = true)) {
+                            coroutineScope.launch(Dispatchers.Main) {
+                                detectedPageLanguages[tabId] = detectedSrc
+                            }
+                        }
+                    },
+                    onFrameBatchReady = { frameId, batchMap ->
                         if (!holder.closed.get()) {
                             val applied = withContext(Dispatchers.Main) {
-                                GeckoEngineManager.applyTranslationsToSession(holder.session, batchMap)
+                                GeckoEngineManager.applyTranslationsToFrame(holder.session, frameId, batchMap)
                             }
-                            totalApplied += applied
+                            totalApplied.addAndGet(applied)
                         }
                     }
                 )
 
-                if (totalApplied > 0 || fullMap.isNotEmpty()) {
-                    if (totalApplied == 0 && fullMap.isNotEmpty() && !holder.closed.get()) {
-                        totalApplied = withContext(Dispatchers.Main) {
-                            GeckoEngineManager.applyTranslationsToSession(holder.session, fullMap)
+                val hasTranslatedItems = fullByFrame.values.any { it.isNotEmpty() }
+                if (totalApplied.get() > 0 || hasTranslatedItems) {
+                    if (totalApplied.get() == 0 && hasTranslatedItems && !holder.closed.get()) {
+                        val fallbackApplied = withContext(Dispatchers.Main) {
+                            GeckoEngineManager.applyTranslationsByFrame(holder.session, fullByFrame)
                         }
+                        totalApplied.addAndGet(fallbackApplied)
                     }
-                    if (totalApplied > 0) {
+                    if (totalApplied.get() > 0) {
                         translatedTabs[tabId] = true
                         tabShowingOriginal[tabId] = false
-                        onShowMessage(context.getString(R.string.browser_translate_done, targetToName))
+                        if (!isAutoTranslate) {
+                            onShowMessage(context.getString(R.string.browser_translate_done, targetToName))
+                        }
                     } else {
                         translatedTabs[tabId] = false
-                        onShowMessage(translateFailedMsg)
+                        if (!isAutoTranslate) {
+                            onShowMessage(translateFailedMsg)
+                        }
                     }
                 } else {
                     translatedTabs[tabId] = false
-                    onShowMessage(translateFailedMsg)
+                    if (!isAutoTranslate) {
+                        onShowMessage(translateFailedMsg)
+                    }
                 }
             } catch (e: Exception) {
                 translatedTabs[tabId] = false
-                onShowMessage(translateFailedMsg)
+                if (!isAutoTranslate) {
+                    onShowMessage(translateFailedMsg)
+                }
             } finally {
                 if (translatingTabId == tabId) {
                     translatingTabId = null
@@ -1881,37 +1913,46 @@ fun BrowserScreen(
     }
 
     fun toggleTranslateToRussian(forcedEnable: Boolean? = null) {
-        toggleTranslateToTargetLanguage(forcedEnable = forcedEnable)
+        toggleTranslateToTargetLanguage(forcedEnable = forcedEnable, isAutoTranslate = false)
     }
 
     DisposableEffect(Unit) {
-        GeckoEngineManager.onDynamicNodesExtracted = { session, dynamicSegments ->
+        GeckoEngineManager.onDynamicNodesExtracted = { session, frameId, dynamicSegments ->
             coroutineScope.launch {
                 val lang = LanguagePreferences.getTargetLanguage(context)
                 val transMap = PageTranslatorEngine.translateSegmentsFast(dynamicSegments, lang)
                 if (transMap.isNotEmpty() && session.isOpen) {
                     withContext(Dispatchers.Main) {
-                        GeckoEngineManager.applyTranslationsToSession(session, transMap)
+                        GeckoEngineManager.applyTranslationsToFrame(session, frameId, transMap)
                     }
                 }
             }
         }
         GeckoEngineManager.onPageLanguageDetected = { session, pageUrl, htmlLang, sample ->
             coroutineScope.launch {
-                val tabId = sessionPool.entries.firstOrNull { it.value.session === session }?.key
-                    ?: currentActiveTabId
-                val detected = LanguageDetector.detectLanguage(htmlLang, sample)
+                val entry = sessionPool.entries.firstOrNull { it.value.session === session }
+                val tabId = entry?.key ?: currentActiveTabId
+                val holder = entry?.value
+                val savedTarget = LanguagePreferences.getTargetLanguage(context)
+                val detected = LanguageDetector.detectLanguage(htmlLang, sample, savedTarget)
                 if (!detected.isNullOrBlank()) {
                     detectedPageLanguages[tabId] = detected
-                    val savedTarget = LanguagePreferences.getTargetLanguage(context)
                     if (!detected.equals(savedTarget, ignoreCase = true) &&
                         translatedTabs[tabId] != true &&
                         translatingTabId != tabId
                     ) {
                         val effectiveUrl = pageUrl.ifBlank { currentActiveTabUrl }
+                        val isTabLoading = holder?.isLoading == true ||
+                            (tabId == currentActiveTabId && currentActiveTabIsLoading)
                         if (isDomainAutoTranslated(effectiveUrl)) {
-                            toggleTranslateToTargetLanguage(forcedEnable = true, targetLangOverride = savedTarget)
-                        } else {
+                            if (!isTabLoading) {
+                                toggleTranslateToTargetLanguage(
+                                    forcedEnable = true,
+                                    targetLangOverride = savedTarget,
+                                    isAutoTranslate = true
+                                )
+                            }
+                        } else if (translateOfferDismissed[tabId] != true) {
                             translateOfferDismissed[tabId] = false
                         }
                     }
@@ -1942,7 +1983,7 @@ fun BrowserScreen(
             if (host != null && autoTranslateDomains.contains(host)) {
                 if (translatedTabs[activeTab.id] != true && translatingTabId != activeTab.id) {
                     kotlinx.coroutines.delay(400L)
-                    toggleTranslateToTargetLanguage(forcedEnable = true)
+                    toggleTranslateToTargetLanguage(forcedEnable = true, isAutoTranslate = true)
                 }
             }
         }

@@ -4,6 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.system.Os
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -23,6 +26,8 @@ import java.util.TimeZone
 import java.util.UUID
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Process-wide singleton manager for Mozilla GeckoView.
@@ -42,7 +47,10 @@ object GeckoEngineManager {
     private const val TRANSLATOR_NATIVE_APP = "cloakweb_translator"
 
     @Volatile
-    var onDynamicNodesExtracted: ((session: GeckoSession, segments: List<TextNodeSegment>) -> Unit)? = null
+    var defaultTargetLanguage: String = "ru"
+
+    @Volatile
+    var onDynamicNodesExtracted: ((session: GeckoSession, frameId: Int, segments: List<TextNodeSegment>) -> Unit)? = null
 
     @Volatile
     var onPageLanguageDetected: ((session: GeckoSession, pageUrl: String, htmlLang: String, sample: String) -> Unit)? = null
@@ -111,15 +119,32 @@ object GeckoEngineManager {
     private val pendingFormActions = ConcurrentHashMap<String, CompletableDeferred<Int>>()
     private val pendingCookieExtractions = ConcurrentHashMap<String, CompletableDeferred<Pair<String, String>>>()
 
+    data class TranslatorPortEntry(
+        val portId: Int,
+        val port: WebExtension.Port
+    )
+
+    private val nextTranslatorPortId = AtomicInteger(1)
+
     private val translatorAttachedSessions = Collections.synchronizedSet(
         Collections.newSetFromMap(WeakHashMap<GeckoSession, Boolean>())
     )
-    private val translatorSessionPorts = Collections.synchronizedMap(
-        WeakHashMap<GeckoSession, WebExtension.Port>()
+    private val translatorBoundSessions = Collections.synchronizedMap(
+        WeakHashMap<GeckoSession, WebExtension>()
     )
-    private val pendingTranslatorExtract = ConcurrentHashMap<GeckoSession, CompletableDeferred<List<TextNodeSegment>>>()
-    private val pendingTranslatorApply = ConcurrentHashMap<GeckoSession, CompletableDeferred<Int>>()
-    private val pendingTranslatorRestore = ConcurrentHashMap<GeckoSession, CompletableDeferred<Int>>()
+    private val translatorSessionPorts = Collections.synchronizedMap(
+        WeakHashMap<GeckoSession, CopyOnWriteArrayList<TranslatorPortEntry>>()
+    )
+    private val translatorTabPorts = ConcurrentHashMap<String, CopyOnWriteArrayList<TranslatorPortEntry>>()
+    private val sessionToTabId = Collections.synchronizedMap(
+        WeakHashMap<GeckoSession, String>()
+    )
+    private val sessionActiveTargetLang = Collections.synchronizedMap(
+        WeakHashMap<GeckoSession, String>()
+    )
+    private val pendingTranslatorExtract = ConcurrentHashMap<String, CompletableDeferred<List<TextNodeSegment>>>()
+    private val pendingTranslatorApply = ConcurrentHashMap<String, CompletableDeferred<Int>>()
+    private val pendingTranslatorRestore = ConcurrentHashMap<String, CompletableDeferred<Int>>()
 
     @Synchronized
     fun getOrCreateRuntime(
@@ -324,9 +349,54 @@ object GeckoEngineManager {
         }
     }
 
-    fun attachTranslator(session: GeckoSession) {
+    private fun getOrCreatePortList(session: GeckoSession): CopyOnWriteArrayList<TranslatorPortEntry> {
+        synchronized(translatorSessionPorts) {
+            val existing = translatorSessionPorts[session]
+            if (existing != null) {
+                sessionToTabId[session]?.let { tabId ->
+                    translatorTabPorts[tabId] = existing
+                }
+                return existing
+            }
+            val created = CopyOnWriteArrayList<TranslatorPortEntry>()
+            translatorSessionPorts[session] = created
+            sessionToTabId[session]?.let { tabId ->
+                translatorTabPorts[tabId] = created
+            }
+            return created
+        }
+    }
+
+    fun getTranslatorPorts(session: GeckoSession): List<TranslatorPortEntry> {
+        return synchronized(translatorSessionPorts) {
+            translatorSessionPorts[session]?.toList().orEmpty()
+        }
+    }
+
+    fun getTranslatorPortsForTab(tabId: String): List<TranslatorPortEntry> {
+        return translatorTabPorts[tabId]?.toList().orEmpty()
+    }
+
+    private fun completePendingForPort(portId: Int) {
+        val prefix = "${portId}_"
+        pendingTranslatorExtract.keys.filter { it.startsWith(prefix) }.forEach { key ->
+            pendingTranslatorExtract.remove(key)?.complete(emptyList())
+        }
+        pendingTranslatorApply.keys.filter { it.startsWith(prefix) }.forEach { key ->
+            pendingTranslatorApply.remove(key)?.complete(0)
+        }
+        pendingTranslatorRestore.keys.filter { it.startsWith(prefix) }.forEach { key ->
+            pendingTranslatorRestore.remove(key)?.complete(0)
+        }
+    }
+
+    fun attachTranslator(session: GeckoSession, tabId: String? = null) {
         runCatching {
             translatorAttachedSessions.add(session)
+            if (!tabId.isNullOrBlank()) {
+                sessionToTabId[session] = tabId
+                getOrCreatePortList(session)
+            }
             translatorExtension?.let { ext ->
                 bindTranslatorDelegateToSession(session, ext)
             }
@@ -337,26 +407,43 @@ object GeckoEngineManager {
 
     fun detachTranslator(session: GeckoSession) {
         translatorAttachedSessions.remove(session)
-        translatorSessionPorts.remove(session)
+        translatorBoundSessions.remove(session)
+        val ports = synchronized(translatorSessionPorts) {
+            val removed = translatorSessionPorts.remove(session)
+            val tabId = sessionToTabId.remove(session)
+            if (tabId != null && removed != null) {
+                translatorTabPorts.remove(tabId, removed)
+            }
+            removed?.toList().orEmpty()
+        }
+        ports.forEach { completePendingForPort(it.portId) }
         resetSessionTranslationState(session)
     }
 
     fun resetSessionTranslationState(session: GeckoSession) {
-        pendingTranslatorExtract.remove(session)?.cancel()
-        pendingTranslatorApply.remove(session)?.cancel()
-        pendingTranslatorRestore.remove(session)?.cancel()
+        sessionActiveTargetLang.remove(session)
+        val ports = getTranslatorPorts(session)
+        ports.forEach { completePendingForPort(it.portId) }
     }
 
     private fun bindTranslatorDelegateToSession(session: GeckoSession, ext: WebExtension) {
         runCatching {
+            if (translatorBoundSessions[session] === ext) return
+            translatorBoundSessions[session] = ext
             session.webExtensionController.setMessageDelegate(
                 ext,
                 object : WebExtension.MessageDelegate {
                     override fun onConnect(port: WebExtension.Port) {
-                        translatorSessionPorts[session] = port
+                        val portId = nextTranslatorPortId.getAndIncrement()
+                        val portList = getOrCreatePortList(session)
+                        if (portList.none { it.port === port }) {
+                            portList.add(TranslatorPortEntry(portId = portId, port = port))
+                        }
+
                         port.setDelegate(object : WebExtension.PortDelegate {
                             override fun onPortMessage(message: Any, port: WebExtension.Port) {
                                 val json = message as? JSONObject ?: return
+                                val reqId = json.optString("requestId", "")
                                 when (json.optString("action")) {
                                     "extracted" -> {
                                         val items = json.optJSONArray("items")
@@ -371,26 +458,40 @@ object GeckoEngineManager {
                                                 }
                                                 val text = obj.optString("text", "").trim()
                                                 if (idx >= 0 && text.isNotBlank()) {
-                                                    list.add(TextNodeSegment(index = idx, text = text))
+                                                    list.add(
+                                                        TextNodeSegment(
+                                                            index = idx,
+                                                            text = text,
+                                                            frameId = portId
+                                                        )
+                                                    )
                                                 }
                                             }
                                         }
-                                        val deferred = pendingTranslatorExtract.remove(session)
+                                        val deferred = if (reqId.isNotEmpty()) {
+                                            pendingTranslatorExtract.remove(reqId)
+                                        } else {
+                                            null
+                                        }
                                         if (deferred != null) {
                                             deferred.complete(list)
                                         } else if (list.isNotEmpty()) {
-                                            onDynamicNodesExtracted?.invoke(session, list)
+                                            onDynamicNodesExtracted?.invoke(session, portId, list)
                                         }
                                     }
 
                                     "applied" -> {
                                         val count = json.optInt("count", 0)
-                                        pendingTranslatorApply.remove(session)?.complete(count)
+                                        if (reqId.isNotEmpty()) {
+                                            pendingTranslatorApply.remove(reqId)?.complete(count)
+                                        }
                                     }
 
                                     "restored" -> {
                                         val count = json.optInt("count", 0)
-                                        pendingTranslatorRestore.remove(session)?.complete(count)
+                                        if (reqId.isNotEmpty()) {
+                                            pendingTranslatorRestore.remove(reqId)?.complete(count)
+                                        }
                                     }
 
                                     "pageLanguageDetected" -> {
@@ -403,11 +504,39 @@ object GeckoEngineManager {
                             }
 
                             override fun onDisconnect(port: WebExtension.Port) {
-                                if (translatorSessionPorts[session] === port) {
-                                    translatorSessionPorts.remove(session)
+                                synchronized(translatorSessionPorts) {
+                                    translatorSessionPorts[session]?.removeAll { it.port === port }
                                 }
+                                completePendingForPort(portId)
                             }
                         })
+
+                        // Send initial frameId & current target language immediately upon connect
+                        runCatching {
+                            port.postMessage(
+                                JSONObject().apply {
+                                    put("action", "init")
+                                    put("frameId", portId)
+                                    put("targetLang", defaultTargetLanguage)
+                                }
+                            )
+                        }
+
+                        // If this tab is already in translated mode (e.g. an iframe like Google Apps menu
+                        // just opened dynamically), immediately extract its nodes for dynamic translation
+                        val activeLang = sessionActiveTargetLang[session]
+                        if (!activeLang.isNullOrBlank()) {
+                            runCatching {
+                                port.postMessage(
+                                    JSONObject().apply {
+                                        put("action", "extract")
+                                        put("targetLang", activeLang)
+                                        put("frameId", portId)
+                                        put("dynamic", true)
+                                    }
+                                )
+                            }
+                        }
                     }
                 },
                 TRANSLATOR_NATIVE_APP
@@ -609,97 +738,120 @@ object GeckoEngineManager {
         }
     }
 
-    private suspend fun awaitTranslatorPort(session: GeckoSession, waitTimeoutMs: Long = 2_000L): WebExtension.Port? {
-        translatorSessionPorts[session]?.let { return it }
+    private suspend fun awaitTranslatorPorts(
+        session: GeckoSession,
+        waitTimeoutMs: Long = 1_500L
+    ): List<TranslatorPortEntry> {
+        val current = getTranslatorPorts(session)
+        if (current.isNotEmpty()) return current
         translatorExtension?.let { ext ->
             bindTranslatorDelegateToSession(session, ext)
         }
         val start = System.currentTimeMillis()
         while (System.currentTimeMillis() - start < waitTimeoutMs) {
-            translatorSessionPorts[session]?.let { return it }
-            kotlinx.coroutines.delay(80L)
+            val ports = getTranslatorPorts(session)
+            if (ports.isNotEmpty()) return ports
+            delay(80L)
         }
-        return translatorSessionPorts[session]
+        return getTranslatorPorts(session)
+    }
+
+    private suspend fun extractFromSinglePort(
+        entry: TranslatorPortEntry,
+        targetLang: String,
+        timeoutMs: Long
+    ): List<TextNodeSegment>? {
+        val reqId = "${entry.portId}_${UUID.randomUUID()}"
+        val deferred = CompletableDeferred<List<TextNodeSegment>>()
+        pendingTranslatorExtract[reqId] = deferred
+        val payload = JSONObject().apply {
+            put("action", "extract")
+            put("targetLang", targetLang)
+            put("frameId", entry.portId)
+            put("requestId", reqId)
+        }
+        return try {
+            val sent = runCatching { entry.port.postMessage(payload) }.isSuccess
+            if (!sent) return null
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+        } finally {
+            pendingTranslatorExtract.remove(reqId)
+        }
     }
 
     /**
-     * Extracts visible DOM Text nodes from [session] via the dedicated CloakWeb Translator extension
-     * sending { action: "extract" } over NativeMessaging.
+     * Extracts visible DOM Text nodes and attributes from ALL active ports (main page + all iframes)
+     * in [session] via the CloakWeb Translator extension sending `{ action: "extract", frameId }`.
      */
     suspend fun extractTranslatableNodes(
         session: GeckoSession,
         targetLang: String = "ru",
-        timeoutMs: Long = 4_000L
+        timeoutMs: Long = 3_500L
     ): List<TextNodeSegment> {
-        var port = translatorSessionPorts[session]
-        if (port == null) {
+        sessionActiveTargetLang[session] = targetLang
+        var ports = getTranslatorPorts(session)
+        if (ports.isEmpty()) {
             runCatching {
                 session.loadUri("javascript:window.dispatchEvent(new Event('cloakweb-translate-ping'));void(0);")
             }
-            val startWait = System.currentTimeMillis()
-            while (port == null && System.currentTimeMillis() - startWait < 1_000L) {
-                kotlinx.coroutines.delay(100L)
-                port = translatorSessionPorts[session] ?: awaitTranslatorPort(session, 100L)
+            ports = awaitTranslatorPorts(session, 1_000L)
+        }
+        if (ports.isEmpty()) {
+            sessionActiveTargetLang.remove(session)
+            return emptyList()
+        }
+
+        val perPortTimeout = timeoutMs.coerceAtMost(2_500L)
+        val results: List<List<TextNodeSegment>?> = coroutineScope {
+            ports.map { entry ->
+                async { extractFromSinglePort(entry, targetLang, perPortTimeout) }
+            }.awaitAll()
+        }
+
+        if (results.all { it == null }) {
+            // All ports dropped or timed out: ping and retry once
+            runCatching {
+                session.loadUri("javascript:window.dispatchEvent(new Event('cloakweb-translate-ping'));void(0);")
             }
-        }
-        if (port == null) return emptyList()
-
-        var deferred = CompletableDeferred<List<TextNodeSegment>>()
-        pendingTranslatorExtract[session] = deferred
-        val payload = JSONObject().apply {
-            put("action", "extract")
-            put("targetLang", targetLang)
-        }
-
-        var result: List<TextNodeSegment>? = try {
-            runCatching { port.postMessage(payload) }.onFailure {
-                pendingTranslatorExtract.remove(session)
+            delay(250L)
+            val retryPorts = awaitTranslatorPorts(session, 1_000L)
+            if (retryPorts.isEmpty()) {
+                sessionActiveTargetLang.remove(session)
                 return emptyList()
             }
-            withTimeoutOrNull(timeoutMs) { deferred.await() }
-        } finally {
-            pendingTranslatorExtract.remove(session)
+            val retryResults = coroutineScope {
+                retryPorts.map { entry ->
+                    async { extractFromSinglePort(entry, targetLang, perPortTimeout) }
+                }.awaitAll()
+            }
+            val combinedRetry = retryResults.filterNotNull().flatten()
+            if (combinedRetry.isEmpty()) {
+                sessionActiveTargetLang.remove(session)
+            }
+            return combinedRetry
         }
 
-        if (result == null) {
-            // If port dropped or timed out, dispatch ping and retry extract
-            runCatching {
-                session.loadUri("javascript:window.dispatchEvent(new Event('cloakweb-translate-ping'));void(0);")
-            }
-            val retryWait = System.currentTimeMillis()
-            port = null
-            while (port == null && System.currentTimeMillis() - retryWait < 1_000L) {
-                kotlinx.coroutines.delay(100L)
-                port = translatorSessionPorts[session] ?: awaitTranslatorPort(session, 100L)
-            }
-            if (port != null) {
-                deferred = CompletableDeferred()
-                pendingTranslatorExtract[session] = deferred
-                result = try {
-                    runCatching { port.postMessage(payload) }
-                    withTimeoutOrNull(timeoutMs) { deferred.await() }
-                } finally {
-                    pendingTranslatorExtract.remove(session)
-                }
-            }
+        val combined = results.filterNotNull().flatten()
+        if (combined.isEmpty()) {
+            sessionActiveTargetLang.remove(session)
         }
-
-        return result ?: emptyList()
+        return combined
     }
 
     /**
-     * Applies translated text strings back to corresponding DOM Text nodes in [session] via
-     * sending { action: "apply", translations } over NativeMessaging.
+     * Applies translated text strings strictly to the single port matching [frameId] in [session].
      */
-    suspend fun applyTranslationsToSession(
+    suspend fun applyTranslationsToFrame(
         session: GeckoSession,
+        frameId: Int,
         translations: Map<Int, String>,
-        timeoutMs: Long = 4_000L
+        timeoutMs: Long = 3_500L
     ): Int {
         if (translations.isEmpty()) return 0
-        val port = awaitTranslatorPort(session) ?: return 0
+        val entry = getTranslatorPorts(session).firstOrNull { it.portId == frameId } ?: return 0
+        val reqId = "${entry.portId}_${UUID.randomUUID()}"
         val deferred = CompletableDeferred<Int>()
-        pendingTranslatorApply[session] = deferred
+        pendingTranslatorApply[reqId] = deferred
         return try {
             val transObj = JSONObject().apply {
                 translations.forEach { (idx, translated) ->
@@ -708,62 +860,138 @@ object GeckoEngineManager {
             }
             val payload = JSONObject().apply {
                 put("action", "apply")
+                put("frameId", entry.portId)
+                put("requestId", reqId)
                 put("translations", transObj)
             }
-            runCatching { port.postMessage(payload) }.onFailure {
-                pendingTranslatorApply.remove(session)
-                return 0
-            }
+            val sent = runCatching { entry.port.postMessage(payload) }.isSuccess
+            if (!sent) return 0
             withTimeoutOrNull(timeoutMs) { deferred.await() } ?: 0
         } finally {
-            pendingTranslatorApply.remove(session)
+            pendingTranslatorApply.remove(reqId)
         }
     }
 
     /**
-     * Shows original untranslated text in [session] without clearing translations.
+     * Applies per-frame translated batches strictly to their corresponding ports in [session].
+     */
+    suspend fun applyTranslationsByFrame(
+        session: GeckoSession,
+        translationsByFrame: Map<Int, Map<Int, String>>,
+        timeoutMs: Long = 3_500L
+    ): Int {
+        if (translationsByFrame.isEmpty()) return 0
+        return coroutineScope {
+            translationsByFrame.map { (frameId, frameTranslations) ->
+                async {
+                    applyTranslationsToFrame(session, frameId, frameTranslations, timeoutMs)
+                }
+            }.awaitAll().sum()
+        }
+    }
+
+    /**
+     * Applies translated text strings back to corresponding DOM Text nodes in [session] via
+     * sending `{ action: "apply", frameId, translations }` to either the specified [frameId]
+     * or all active ports of the session.
+     */
+    suspend fun applyTranslationsToSession(
+        session: GeckoSession,
+        translations: Map<Int, String>,
+        frameId: Int? = null,
+        timeoutMs: Long = 3_500L
+    ): Int {
+        if (translations.isEmpty()) return 0
+        if (frameId != null) {
+            return applyTranslationsToFrame(session, frameId, translations, timeoutMs)
+        }
+        val ports = awaitTranslatorPorts(session, 1_000L)
+        if (ports.isEmpty()) return 0
+        return coroutineScope {
+            ports.map { entry ->
+                async {
+                    applyTranslationsToFrame(session, entry.portId, translations, timeoutMs)
+                }
+            }.awaitAll().sum()
+        }
+    }
+
+    /**
+     * Shows original untranslated text in ALL active ports (main page + iframes) of [session].
      */
     suspend fun showSessionOriginal(session: GeckoSession): Boolean {
-        val port = awaitTranslatorPort(session, 1_000L) ?: return false
-        return runCatching {
-            port.postMessage(JSONObject().apply { put("action", "show_original") })
-            true
-        }.getOrDefault(false)
+        val ports = awaitTranslatorPorts(session, 1_000L)
+        if (ports.isEmpty()) return false
+        var anySent = false
+        ports.forEach { entry ->
+            val ok = runCatching {
+                entry.port.postMessage(
+                    JSONObject().apply {
+                        put("action", "show_original")
+                        put("frameId", entry.portId)
+                    }
+                )
+                true
+            }.getOrDefault(false)
+            if (ok) anySent = true
+        }
+        return anySent
     }
 
     /**
-     * Restores translated text in [session].
+     * Restores translated text in ALL active ports (main page + iframes) of [session].
      */
     suspend fun showSessionTranslated(session: GeckoSession): Boolean {
-        val port = awaitTranslatorPort(session, 1_000L) ?: return false
-        return runCatching {
-            port.postMessage(JSONObject().apply { put("action", "show_translated") })
-            true
-        }.getOrDefault(false)
+        val ports = awaitTranslatorPorts(session, 1_000L)
+        if (ports.isEmpty()) return false
+        var anySent = false
+        ports.forEach { entry ->
+            val ok = runCatching {
+                entry.port.postMessage(
+                    JSONObject().apply {
+                        put("action", "show_translated")
+                        put("frameId", entry.portId)
+                    }
+                )
+                true
+            }.getOrDefault(false)
+            if (ok) anySent = true
+        }
+        return anySent
     }
 
     /**
-     * Restores all translated DOM Text nodes in [session] to their original text via
-     * sending { action: "restore" } over NativeMessaging.
+     * Restores all translated DOM Text nodes in ALL active ports (main page + iframes) of [session]
+     * to their original text via sending `{ action: "restore", frameId }`.
      */
     suspend fun restoreSessionOriginalText(
         session: GeckoSession,
         timeoutMs: Long = 3_000L
     ): Int {
-        val port = awaitTranslatorPort(session) ?: return 0
-        val deferred = CompletableDeferred<Int>()
-        pendingTranslatorRestore[session] = deferred
-        return try {
-            val payload = JSONObject().apply {
-                put("action", "restore")
-            }
-            runCatching { port.postMessage(payload) }.onFailure {
-                pendingTranslatorRestore.remove(session)
-                return 0
-            }
-            withTimeoutOrNull(timeoutMs) { deferred.await() } ?: 0
-        } finally {
-            pendingTranslatorRestore.remove(session)
+        sessionActiveTargetLang.remove(session)
+        val ports = awaitTranslatorPorts(session, 1_000L)
+        if (ports.isEmpty()) return 0
+        val perPortTimeout = timeoutMs.coerceAtMost(2_000L)
+        return coroutineScope {
+            ports.map { entry ->
+                async {
+                    val reqId = "${entry.portId}_${UUID.randomUUID()}"
+                    val deferred = CompletableDeferred<Int>()
+                    pendingTranslatorRestore[reqId] = deferred
+                    try {
+                        val payload = JSONObject().apply {
+                            put("action", "restore")
+                            put("frameId", entry.portId)
+                            put("requestId", reqId)
+                        }
+                        val sent = runCatching { entry.port.postMessage(payload) }.isSuccess
+                        if (!sent) return@async 0
+                        withTimeoutOrNull(perPortTimeout) { deferred.await() } ?: 0
+                    } finally {
+                        pendingTranslatorRestore.remove(reqId)
+                    }
+                }
+            }.awaitAll().sum()
         }
     }
 
@@ -777,7 +1005,7 @@ object GeckoEngineManager {
         session: GeckoSession,
         translations: Map<Int, String>,
         timeoutMs: Long = 4_000L
-    ): Int = applyTranslationsToSession(session, translations, timeoutMs)
+    ): Int = applyTranslationsToSession(session, translations, null, timeoutMs)
 
     suspend fun restoreOriginalTextNodes(
         session: GeckoSession,

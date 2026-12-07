@@ -102,4 +102,13 @@ class ExampleUnitTest {
         assertTrue(com.example.data.AppUpdateManager.validateApkHeader(tempSmall))
         org.junit.Assert.assertFalse(com.example.data.AppUpdateManager.validateApkFile(tempSmall))
     }
+
+    @Test
+    fun languagePreferencesReturnsGenitiveFromNames() {
+        assertEquals("чешского", com.example.data.LanguagePreferences.getLanguageFromDisplayName("cs"))
+        assertEquals("немецкого", com.example.data.LanguagePreferences.getLanguageFromDisplayName("de"))
+        assertEquals("английского", com.example.data.LanguagePreferences.getLanguageFromDisplayName("en"))
+        assertEquals("китайского", com.example.data.LanguagePreferences.getLanguageFromDisplayName("zh-CN"))
+        assertEquals("cs", com.example.data.LanguageDetector.detectLanguageLocal(null, "Zprávy, počasí, sport, ekonomika a všechno pro vás"))
+    }
 }
