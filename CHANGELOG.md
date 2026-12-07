@@ -1,3 +1,6 @@
+## v1.46 (2026-12-07)
+- feat(browser): implement web-to-native download handling
+
 ## v1.45 (2026-12-07)
 - feat(translation): improve multi-frame translation support
 
