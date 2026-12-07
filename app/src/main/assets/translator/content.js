@@ -969,4 +969,142 @@
       }
     } catch (_) {}
   }, true);
+
+  // Scroll-aware Pull-to-Refresh gesture detection (top-level document only)
+  if (window === window.top) {
+    let ptrStartX = 0;
+    let ptrStartY = 0;
+    let ptrCanPull = false;
+    let ptrLastSentProgress = 0;
+    let ptrActive = false;
+
+    function sendPullProgress(value) {
+      const p = ensureDownloadPort();
+      if (!p) return;
+      try {
+        p.postMessage({
+          action: "pullProgress",
+          progress: value
+        });
+      } catch (_) {}
+    }
+
+    function cancelPull() {
+      ptrCanPull = false;
+      if (ptrActive || ptrLastSentProgress > 0) {
+        ptrActive = false;
+        ptrLastSentProgress = 0;
+        sendPullProgress(0);
+      }
+    }
+
+    function isAnyScrollContainerScrolled(target) {
+      if ((window.scrollY || 0) > 0) return true;
+      if (document.scrollingElement && document.scrollingElement.scrollTop > 0) return true;
+      if (document.documentElement && document.documentElement.scrollTop > 0) return true;
+      if (document.body && document.body.scrollTop > 0) return true;
+
+      let el = target;
+      while (el && el !== document) {
+        if (typeof el.scrollTop === "number" && el.scrollTop > 0) {
+          return true;
+        }
+        if (el === document.documentElement) break;
+        el = el.parentElement;
+      }
+      return false;
+    }
+
+    window.addEventListener("scroll", function () {
+      cancelPull();
+    }, true);
+
+    window.addEventListener("touchstart", function (e) {
+      try {
+        if (!e.touches || e.touches.length !== 1) {
+          cancelPull();
+          return;
+        }
+        const touch = e.touches[0];
+        ptrStartX = touch.clientX;
+        ptrStartY = touch.clientY;
+        ptrActive = false;
+        ptrLastSentProgress = 0;
+        ptrCanPull = !isAnyScrollContainerScrolled(e.target);
+      } catch (_) {
+        ptrCanPull = false;
+      }
+    }, { passive: true, capture: true });
+
+    window.addEventListener("touchmove", function (e) {
+      try {
+        if (!ptrCanPull) return;
+        if (!e.touches || e.touches.length !== 1) {
+          cancelPull();
+          return;
+        }
+        if ((window.scrollY || 0) > 0 || (document.scrollingElement && document.scrollingElement.scrollTop > 0)) {
+          cancelPull();
+          return;
+        }
+        const touch = e.touches[0];
+        const dx = touch.clientX - ptrStartX;
+        const dy = touch.clientY - ptrStartY;
+
+        if (dy < 0) {
+          cancelPull();
+          return;
+        }
+
+        if (dy > 15 && dy > Math.abs(dx) * 2.5) {
+          ptrActive = true;
+          const progress = Math.min(dy / 160, 1.2);
+          if (Math.abs(progress - ptrLastSentProgress) >= 0.03 || (progress >= 1.0 && ptrLastSentProgress < 1.0)) {
+            ptrLastSentProgress = progress;
+            sendPullProgress(progress);
+          }
+        } else if (Math.abs(dx) > 15 && dy <= Math.abs(dx) * 2.5) {
+          cancelPull();
+        }
+      } catch (_) {
+        cancelPull();
+      }
+    }, { passive: true, capture: true });
+
+    window.addEventListener("touchend", function (e) {
+      try {
+        if (!ptrCanPull) {
+          cancelPull();
+          return;
+        }
+        const touch = (e.changedTouches && e.changedTouches[0]) ? e.changedTouches[0] : null;
+        const dy = touch ? (touch.clientY - ptrStartY) : 0;
+        const dx = touch ? (touch.clientX - ptrStartX) : 0;
+        const shouldTrigger = ptrCanPull &&
+          ptrActive &&
+          dy >= 160 &&
+          dy > Math.abs(dx) * 2.5 &&
+          (window.scrollY || 0) <= 0;
+
+        ptrCanPull = false;
+        ptrActive = false;
+        ptrLastSentProgress = 0;
+
+        if (shouldTrigger) {
+          const p = ensureDownloadPort();
+          if (p) {
+            p.postMessage({ action: "triggerRefresh" });
+          }
+        } else {
+          sendPullProgress(0);
+        }
+      } catch (_) {
+        cancelPull();
+      }
+    }, { passive: true, capture: true });
+
+    window.addEventListener("touchcancel", function () {
+      cancelPull();
+    }, { passive: true, capture: true });
+  }
 })();

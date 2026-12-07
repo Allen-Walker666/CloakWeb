@@ -61,6 +61,12 @@ object GeckoEngineManager {
     @Volatile
     var onDownloadUrl: ((session: GeckoSession, url: String, filename: String) -> Unit)? = null
 
+    @Volatile
+    var onPullProgress: ((session: GeckoSession, progress: Float) -> Unit)? = null
+
+    @Volatile
+    var onTriggerRefresh: ((session: GeckoSession) -> Unit)? = null
+
     private val GOOGLE_AUTH_HOSTS = setOf(
         "accounts.google.com",
         "googleusercontent.com",
@@ -521,6 +527,17 @@ object GeckoEngineManager {
                                         if (url.isNotBlank()) {
                                             onDownloadUrl?.invoke(session, url, filename)
                                         }
+                                    }
+
+                                    "pullProgress" -> {
+                                        val progress = json.optDouble("progress", 0.0)
+                                            .toFloat()
+                                            .coerceIn(0f, 1.2f)
+                                        onPullProgress?.invoke(session, progress)
+                                    }
+
+                                    "triggerRefresh" -> {
+                                        onTriggerRefresh?.invoke(session)
                                     }
                                 }
                             }

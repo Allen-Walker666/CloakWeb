@@ -12,11 +12,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import android.view.MotionEvent
-import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.URLUtil
-import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.lifecycle.Lifecycle
@@ -251,77 +248,9 @@ private fun saveBase64ToDownloads(
     }
 }
 
-private class PullRefreshGeckoContainer(context: Context) : FrameLayout(context) {
-    var canRefresh: () -> Boolean = { true }
-    var onRefresh: () -> Unit = {}
-    var onPullProgress: (pullOffsetPx: Float, thresholdPx: Float) -> Unit = { _, _ -> }
-    var onPullRelease: (triggered: Boolean) -> Unit = {}
-
-    private var startX = 0f
-    private var startY = 0f
-    private var isDragging = false
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val refreshThreshold = 130 * resources.displayMetrics.density
-
-    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                startX = ev.x
-                startY = ev.y
-                isDragging = false
-            }
-            MotionEvent.ACTION_MOVE -> {
-                val dx = ev.x - startX
-                val dy = ev.y - startY
-                if (dy > touchSlop * 2 && canRefresh()) {
-                    if (kotlin.math.abs(dx) <= dy * 0.5f) {
-                        isDragging = true
-                        return true
-                    }
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                isDragging = false
-            }
-        }
-        return super.onInterceptTouchEvent(ev)
-    }
-
-    override fun onTouchEvent(ev: MotionEvent): Boolean {
-        when (ev.actionMasked) {
-            MotionEvent.ACTION_MOVE -> {
-                val dx = ev.x - startX
-                val dy = ev.y - startY
-                if (!canRefresh() || (kotlin.math.abs(dx) > dy * 0.5f && dy < refreshThreshold)) {
-                    isDragging = false
-                    onPullProgress(0f, refreshThreshold)
-                    return false
-                }
-                val pull = dy.coerceAtLeast(0f)
-                onPullProgress(pull, refreshThreshold)
-                return true
-            }
-            MotionEvent.ACTION_UP -> {
-                val dx = ev.x - startX
-                val dy = ev.y - startY
-                val wasDragging = isDragging
-                isDragging = false
-                if (wasDragging && canRefresh() && dy >= refreshThreshold && kotlin.math.abs(dx) <= dy * 0.5f) {
-                    onRefresh()
-                    onPullRelease(true)
-                } else {
-                    onPullRelease(false)
-                }
-                return true
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                isDragging = false
-                onPullRelease(false)
-                return true
-            }
-        }
-        return super.onTouchEvent(ev)
-    }
+private fun extractDomainHost(url: String?): String? {
+    if (url.isNullOrBlank()) return null
+    return runCatching { Uri.parse(url).host?.lowercase()?.takeIf { it.isNotBlank() } }.getOrNull()
 }
 
 private object BrowserSessionStore {
@@ -331,6 +260,8 @@ private object BrowserSessionStore {
     val translatedTabs = mutableStateMapOf<String, Boolean>()
     val tabShowingOriginal = mutableStateMapOf<String, Boolean>()
     val translateBannerDismissed = mutableStateMapOf<String, Boolean>()
+    val manualTranslateBannerOpenTabs = mutableStateMapOf<String, Boolean>()
+    var dismissedTranslateDomains by mutableStateOf(emptySet<String>())
     val detectedPageLanguages = mutableStateMapOf<String, String>()
     val translateOfferDismissed = mutableStateMapOf<String, Boolean>()
     var lastAppliedWipeNonce: Long = 0L
@@ -457,9 +388,11 @@ fun BrowserScreen(
     val translatedTabs = BrowserSessionStore.translatedTabs
     val tabShowingOriginal = BrowserSessionStore.tabShowingOriginal
     val translateBannerDismissed = BrowserSessionStore.translateBannerDismissed
+    val manualTranslateBannerOpenTabs = BrowserSessionStore.manualTranslateBannerOpenTabs
     val detectedPageLanguages = BrowserSessionStore.detectedPageLanguages
     val translateOfferDismissed = BrowserSessionStore.translateOfferDismissed
     var translatingTabId by remember { mutableStateOf<String?>(null) }
+    var pullRefreshProgress by remember { mutableFloatStateOf(0f) }
 
     val targetLangFlowValue by LanguagePreferences.targetLanguageFlow.collectAsState()
     val targetLanguage = remember(targetLangFlowValue) {
@@ -564,10 +497,14 @@ fun BrowserScreen(
         translatedTabs[tabId] = false
         tabShowingOriginal[tabId] = false
         translateBannerDismissed[tabId] = false
+        manualTranslateBannerOpenTabs[tabId] = false
         translateOfferDismissed[tabId] = false
         detectedPageLanguages.remove(tabId)
         if (translatingTabId == tabId) {
             translatingTabId = null
+        }
+        if (tabId == currentActiveTabId) {
+            pullRefreshProgress = 0f
         }
         val holder = sessionPool[tabId]
         if (holder != null && !holder.closed.get()) {
@@ -576,6 +513,7 @@ fun BrowserScreen(
     }
 
     fun performReloadActiveTab() {
+        pullRefreshProgress = 0f
         resetTabTranslationState(activeTab.id)
         val currentHolder = sessionPool[activeTab.id]?.takeIf { !it.closed.get() }
         if (currentHolder != null) {
@@ -1676,6 +1614,7 @@ fun BrowserScreen(
             translatedTabs.remove(staleId)
             tabShowingOriginal.remove(staleId)
             translateBannerDismissed.remove(staleId)
+            manualTranslateBannerOpenTabs.remove(staleId)
             detectedPageLanguages.remove(staleId)
             translateOfferDismissed.remove(staleId)
         }
@@ -1973,6 +1912,7 @@ fun BrowserScreen(
                     translatedTabs.remove(activeTab.id)
                     tabShowingOriginal.remove(activeTab.id)
                     translateBannerDismissed.remove(activeTab.id)
+                    manualTranslateBannerOpenTabs.remove(activeTab.id)
                     detectedPageLanguages.remove(activeTab.id)
                     translateOfferDismissed.remove(activeTab.id)
                     onCloseTab(activeTab.id)
@@ -1982,6 +1922,7 @@ fun BrowserScreen(
                     translatedTabs.remove(activeTab.id)
                     tabShowingOriginal.remove(activeTab.id)
                     translateBannerDismissed.remove(activeTab.id)
+                    manualTranslateBannerOpenTabs.remove(activeTab.id)
                     detectedPageLanguages.remove(activeTab.id)
                     translateOfferDismissed.remove(activeTab.id)
                     onOpenStartPage()
@@ -2067,8 +2008,26 @@ fun BrowserScreen(
         if (translatingTabId == tabId) return
 
         val holder = sessionPool[tabId]?.takeIf { !it.closed.get() } ?: return
-
+        val domainHost = extractDomainHost(url)
+        val wasDismissedForDomain = domainHost != null && domainHost in BrowserSessionStore.dismissedTranslateDomains
         val isCurrentlyTranslated = translatedTabs[tabId] == true
+
+        if (!isAutoTranslate) {
+            if (domainHost != null && wasDismissedForDomain) {
+                BrowserSessionStore.dismissedTranslateDomains =
+                    BrowserSessionStore.dismissedTranslateDomains - domainHost
+            }
+            // If page is already translated and the bottom bar was closed/collapsed,
+            // manually tapping "Перевод страницы" re-opens the bar so the user can switch to "Оригинал".
+            if (forcedEnable == null && isCurrentlyTranslated &&
+                (translateBannerDismissed[tabId] == true || wasDismissedForDomain)
+            ) {
+                translateBannerDismissed[tabId] = false
+                manualTranslateBannerOpenTabs[tabId] = true
+                return
+            }
+        }
+
         val shouldEnable = forcedEnable ?: !isCurrentlyTranslated
 
         // Turn OFF: restore original text nodes across all active ports without reloading the page
@@ -2078,6 +2037,7 @@ fun BrowserScreen(
                 translatedTabs[tabId] = false
                 tabShowingOriginal[tabId] = false
                 translateBannerDismissed[tabId] = false
+                manualTranslateBannerOpenTabs[tabId] = false
                 onShowMessage(translateRestoredMsg)
             }
             return
@@ -2089,7 +2049,14 @@ fun BrowserScreen(
         val targetToName = LanguagePreferences.getLanguageToDisplayName(resolvedTargetLang)
         translatingTabId = tabId
         tabShowingOriginal[tabId] = false
-        translateBannerDismissed[tabId] = false
+        if (isAutoTranslate) {
+            manualTranslateBannerOpenTabs[tabId] = false
+            // If user already closed the bar for this domain, translate silently in background
+            translateBannerDismissed[tabId] = wasDismissedForDomain
+        } else {
+            manualTranslateBannerOpenTabs[tabId] = true
+            translateBannerDismissed[tabId] = false
+        }
         translateOfferDismissed[tabId] = true
         if (!isAutoTranslate) {
             onShowMessage(translateInProgressMsg)
@@ -2216,10 +2183,33 @@ fun BrowserScreen(
                 }
             }
         }
+        GeckoEngineManager.onPullProgress = { session, progress ->
+            val activeSession = sessionPool[currentActiveTabId]?.session
+            if (activeSession === session) {
+                coroutineScope.launch(Dispatchers.Main) {
+                    pullRefreshProgress = progress
+                }
+            }
+        }
+        GeckoEngineManager.onTriggerRefresh = { session ->
+            val activeSession = sessionPool[currentActiveTabId]?.session
+            if (activeSession === session) {
+                coroutineScope.launch(Dispatchers.Main) {
+                    pullRefreshProgress = 0f
+                    performReloadActiveTab()
+                }
+            }
+        }
         onDispose {
             GeckoEngineManager.onDynamicNodesExtracted = null
             GeckoEngineManager.onPageLanguageDetected = null
+            GeckoEngineManager.onPullProgress = null
+            GeckoEngineManager.onTriggerRefresh = null
         }
+    }
+
+    LaunchedEffect(activeTab.id) {
+        pullRefreshProgress = 0f
     }
 
     // Reset detected language & translation state when navigating to a new page in the tab
@@ -2236,13 +2226,35 @@ fun BrowserScreen(
     // Auto-translate if the site domain is in autoTranslateDomains
     LaunchedEffect(activeTab.id, activeTab.url, activeTab.isLoading) {
         if (!activeTab.isLoading && isHttpOrHttps(activeTab.url)) {
-            val host = runCatching { Uri.parse(activeTab.url).host?.lowercase() }.getOrNull()
+            val host = extractDomainHost(activeTab.url)
             if (host != null && autoTranslateDomains.contains(host)) {
                 if (translatedTabs[activeTab.id] != true && translatingTabId != activeTab.id) {
                     kotlinx.coroutines.delay(400L)
                     toggleTranslateToTargetLanguage(forcedEnable = true, isAutoTranslate = true)
                 }
             }
+        }
+    }
+
+    // Auto-collapse translator bar 4 seconds after auto-translation completes if not dismissed or manually opened
+    LaunchedEffect(
+        activeTab.id,
+        activeTab.url,
+        translatedTabs[activeTab.id],
+        translatingTabId,
+        translateBannerDismissed[activeTab.id],
+        manualTranslateBannerOpenTabs[activeTab.id],
+        BrowserSessionStore.dismissedTranslateDomains
+    ) {
+        val host = extractDomainHost(activeTab.url)
+        val isDismissedForDomain = host != null && host in BrowserSessionStore.dismissedTranslateDomains
+        val isBarVisible = translatedTabs[activeTab.id] == true &&
+            translatingTabId != activeTab.id &&
+            translateBannerDismissed[activeTab.id] != true &&
+            !isDismissedForDomain
+        if (isBarVisible && isDomainAutoTranslated(activeTab.url) && manualTranslateBannerOpenTabs[activeTab.id] != true) {
+            delay(4_000L)
+            translateBannerDismissed[activeTab.id] = true
         }
     }
 
@@ -2484,14 +2496,13 @@ fun BrowserScreen(
                         )
                     }
                     key(activeTab.id, activeProfile.id, state.profileSwitchNonce, poolRevision) {
-                        var pullOffsetPx by remember { mutableFloatStateOf(0f) }
-                        val animatedPullOffset by animateFloatAsState(
-                            targetValue = pullOffsetPx,
+                        val animatedPullProgress by animateFloatAsState(
+                            targetValue = pullRefreshProgress,
                             animationSpec = spring(
                                 dampingRatio = Spring.DampingRatioMediumBouncy,
                                 stiffness = Spring.StiffnessMedium
                             ),
-                            label = "pull_offset"
+                            label = "pull_progress"
                         )
 
                         Box(
@@ -2499,99 +2510,59 @@ fun BrowserScreen(
                         ) {
                             AndroidView(
                                 factory = { ctx ->
-                                    PullRefreshGeckoContainer(ctx).apply {
+                                    GeckoView(ctx).apply {
                                         layoutParams = ViewGroup.LayoutParams(
                                             ViewGroup.LayoutParams.MATCH_PARENT,
                                             ViewGroup.LayoutParams.MATCH_PARENT
                                         )
-                                        canRefresh = {
-                                            !holder.closed.get() && holder.currentScrollY <= 0
-                                        }
-                                        onRefresh = {
-                                            performReloadActiveTab()
-                                        }
-                                        onPullProgress = { pull, _ ->
-                                            pullOffsetPx = pull
-                                        }
-                                        onPullRelease = { _ ->
-                                            pullOffsetPx = 0f
-                                        }
-                                        val gv = GeckoView(ctx).apply {
-                                            layoutParams = ViewGroup.LayoutParams(
-                                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                                ViewGroup.LayoutParams.MATCH_PARENT
-                                            )
-                                            coverUntilFirstPaint(surfaceBgArgb)
-                                            attachedGeckoView = this
-                                            if (!holder.closed.get()) {
-                                                val prevView = holder.attachedView
-                                                if (prevView != null && prevView !== this && prevView.session === holder.session) {
-                                                    runCatching { prevView.releaseSession() }
-                                                }
-                                                setSession(holder.session)
-                                                holder.attachedView = this
-                                            }
-                                        }
-                                        addView(gv)
-                                    }
-                                },
-                                update = { container ->
-                                    container.canRefresh = {
-                                        !holder.closed.get() && holder.currentScrollY <= 0
-                                    }
-                                    container.onRefresh = {
-                                        performReloadActiveTab()
-                                    }
-                                    container.onPullProgress = { pull, _ ->
-                                        pullOffsetPx = pull
-                                    }
-                                    container.onPullRelease = { _ ->
-                                        pullOffsetPx = 0f
-                                    }
-                                    val view = container.getChildAt(0) as? GeckoView
-                                    if (view != null) {
-                                        attachedGeckoView = view
-                                        if (!holder.closed.get() && view.session !== holder.session) {
+                                        coverUntilFirstPaint(surfaceBgArgb)
+                                        attachedGeckoView = this
+                                        if (!holder.closed.get()) {
                                             val prevView = holder.attachedView
-                                            if (prevView != null && prevView !== view && prevView.session === holder.session) {
+                                            if (prevView != null && prevView !== this && prevView.session === holder.session) {
                                                 runCatching { prevView.releaseSession() }
                                             }
-                                            if (view.session != null) {
-                                                runCatching { view.releaseSession() }
-                                            }
-                                            view.setSession(holder.session)
-                                            holder.attachedView = view
+                                            setSession(holder.session)
+                                            holder.attachedView = this
                                         }
                                     }
                                 },
-                                onRelease = { container ->
-                                    val view = container.getChildAt(0) as? GeckoView
-                                    if (view != null) {
-                                        runCatching {
-                                            if (view.session != null) {
-                                                view.releaseSession()
-                                            }
+                                update = { view ->
+                                    attachedGeckoView = view
+                                    if (!holder.closed.get() && view.session !== holder.session) {
+                                        val prevView = holder.attachedView
+                                        if (prevView != null && prevView !== view && prevView.session === holder.session) {
+                                            runCatching { prevView.releaseSession() }
                                         }
-                                        if (holder.attachedView === view) {
-                                            holder.attachedView = null
+                                        if (view.session != null) {
+                                            runCatching { view.releaseSession() }
                                         }
-                                        if (attachedGeckoView === view) {
-                                            attachedGeckoView = null
+                                        view.setSession(holder.session)
+                                        holder.attachedView = view
+                                    }
+                                },
+                                onRelease = { view ->
+                                    runCatching {
+                                        if (view.session != null) {
+                                            view.releaseSession()
                                         }
                                     }
-                                    container.removeAllViews()
+                                    if (holder.attachedView === view) {
+                                        holder.attachedView = null
+                                    }
+                                    if (attachedGeckoView === view) {
+                                        attachedGeckoView = null
+                                    }
                                 },
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .testTag("masked_webview")
                             )
 
-                            // Animated pull-to-refresh circle indicator
-                            if (animatedPullOffset > 4f) {
-                                val density = LocalDensity.current
-                                val thresholdPx = with(density) { 130.dp.toPx() }
-                                val progress = (animatedPullOffset / thresholdPx).coerceIn(0f, 1f)
-                                val indicatorOffsetDp = with(density) { (animatedPullOffset * 0.42f).coerceAtMost(80f.dp.toPx()).toDp() }
+                            // Animated pull-to-refresh circle indicator driven by scroll-aware JS gesture
+                            if (animatedPullProgress > 0.04f) {
+                                val progress = animatedPullProgress.coerceIn(0f, 1f)
+                                val indicatorOffsetDp = (animatedPullProgress * 64f).coerceAtMost(80f).dp
 
                                 Surface(
                                     shape = CircleShape,
@@ -2615,7 +2586,7 @@ fun BrowserScreen(
                                                 tint = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier
                                                     .size(22.dp)
-                                                    .graphicsLayer(rotationZ = animatedPullOffset * 1.5f)
+                                                    .graphicsLayer(rotationZ = animatedPullProgress * 240f)
                                             )
                                         } else {
                                             CircularProgressIndicator(
@@ -2768,9 +2739,13 @@ fun BrowserScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     val detectedLang = detectedPageLanguages[activeTab.id]
+                    val activeDomainHost = extractDomainHost(activeTab.url)
+                    val isBannerDismissedForDomain = activeDomainHost != null &&
+                        activeDomainHost in BrowserSessionStore.dismissedTranslateDomains
 
                     if ((translatedTabs[activeTab.id] == true || translatingTabId == activeTab.id) &&
-                        translateBannerDismissed[activeTab.id] != true
+                        translateBannerDismissed[activeTab.id] != true &&
+                        !isBannerDismissedForDomain
                     ) {
                         ChromeTranslateBanner(
                             isTranslating = translatingTabId == activeTab.id,
@@ -2803,8 +2778,13 @@ fun BrowserScreen(
                                 toggleDomainAutoTranslate(activeTab.url, enabled)
                             },
                             onClose = {
-                                // ✕ dismisses ONLY the banner from view, keeping page translation active
+                                // ✕ dismisses the banner for this tab and domain for the current session
                                 translateBannerDismissed[activeTab.id] = true
+                                manualTranslateBannerOpenTabs[activeTab.id] = false
+                                activeDomainHost?.let { host ->
+                                    BrowserSessionStore.dismissedTranslateDomains =
+                                        BrowserSessionStore.dismissedTranslateDomains + host
+                                }
                             }
                         )
                     } else if (
