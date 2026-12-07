@@ -1,9 +1,11 @@
 package com.example.data
 
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.example.BuildConfig
@@ -213,146 +215,223 @@ object AppUpdateManager {
         }
     }
 
-    suspend fun downloadUpdateApk(
-        context: Context,
-        downloadUrl: String,
-        expectedSizeBytes: Long = -1L,
-        onProgress: (downloadedBytes: Long, totalBytes: Long, fraction: Float?) -> Unit
-    ): Result<File> = withContext(Dispatchers.IO) {
-        val partFile = File(context.applicationContext.cacheDir, "$UPDATE_APK_FILE_NAME.part")
-        val finalFile = File(context.applicationContext.cacheDir, UPDATE_APK_FILE_NAME)
-        val legacyFile = File(context.applicationContext.cacheDir, "update.apk")
-        if (legacyFile.exists()) {
-            runCatching { legacyFile.delete() }
-        }
+    const val PREFS_NAME = "cloakweb_update_prefs"
+    const val KEY_DOWNLOAD_ID = "active_download_id"
+    const val KEY_UPDATE_VERSION_CODE = "active_update_version_code"
+    private const val KEY_PENDING_INSTALL = "pending_install_after_permission"
 
-        try {
-            if (!downloadUrl.startsWith("https://", ignoreCase = true)) {
-                throw IOException("Небезопасный адрес загрузки обновления")
+    /**
+     * Checks if the first 2 bytes of the file match the standard ZIP/APK header 0x50, 0x4B ('P', 'K').
+     */
+    fun validateApkHeader(file: File): Boolean {
+        if (!file.exists() || file.length() < 2L) return false
+        return runCatching {
+            file.inputStream().use { input ->
+                val b1 = input.read()
+                val b2 = input.read()
+                b1 == 0x50 && b2 == 0x4B
             }
+        }.getOrDefault(false)
+    }
 
-            var currentUrl = downloadUrl
-            var redirects = 0
-            while (redirects < 6) {
-                currentCoroutineContext().ensureActive()
-                val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = DOWNLOAD_TIMEOUT_MS
-                    readTimeout = DOWNLOAD_TIMEOUT_MS
-                    instanceFollowRedirects = false
-                    setRequestProperty("Accept", "application/octet-stream, */*")
-                    setRequestProperty("User-Agent", "CloakWeb-Android/${BuildConfig.VERSION_NAME}")
-                }
-                try {
-                    val code = conn.responseCode
-                    if (code in 300..399) {
-                        val location = conn.getHeaderField("Location")
-                            ?: throw IOException("Пустой редирект при скачивании APK")
-                        val nextUrl = URL(URL(currentUrl), location).toString()
-                        if (!nextUrl.startsWith("https://", ignoreCase = true)) {
-                            throw IOException("Небезопасный редирект при скачивании APK")
-                        }
-                        currentUrl = nextUrl
-                        redirects += 1
+    /**
+     * Validates that the APK file exists, is larger than 1 MB (1_048_576 bytes), and has a valid ZIP/APK header.
+     */
+    fun validateApkFile(file: File): Boolean {
+        return file.exists() && file.length() > 1_048_576L && validateApkHeader(file)
+    }
+
+    /**
+     * Cleans up broken, incomplete, or outdated update APKs in cacheDir and externalFilesDir(Environment.DIRECTORY_DOWNLOADS).
+     */
+    fun cleanupBrokenUpdates(context: Context) {
+        runCatching {
+            val currentVersionCode = BuildConfig.VERSION_CODE
+            val activeDownloadId = getActiveDownloadId(context)
+            val activeBuildCode = getActiveDownloadBuildCode(context)
+            val dirs = listOfNotNull(
+                context.cacheDir,
+                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            )
+            for (dir in dirs) {
+                if (!dir.exists() || !dir.isDirectory) continue
+                val files = dir.listFiles() ?: continue
+                for (file in files) {
+                    val name = file.name
+                    val matchesPattern = name.startsWith("CloakWeb-update", ignoreCase = true) ||
+                        name.equals("update.apk", ignoreCase = true) ||
+                        name.endsWith(".apk.part", ignoreCase = true)
+                    if (!matchesPattern) continue
+
+                    val fileBuildCode = parseBuildCode(name)
+                    // If file is currently being actively downloaded by DownloadManager, keep it
+                    if (activeDownloadId != null && activeBuildCode != null && fileBuildCode == activeBuildCode &&
+                        name == "CloakWeb-update-$activeBuildCode.apk"
+                    ) {
                         continue
                     }
-                    if (code !in 200..299) {
-                        throw IOException("Сервер вернул HTTP $code при скачивании APK")
+
+                    val isBrokenOrOld = file.length() < 1_048_576L ||
+                        (fileBuildCode != null && fileBuildCode <= currentVersionCode) ||
+                        !validateApkHeader(file)
+
+                    if (isBrokenOrOld) {
+                        runCatching { file.delete() }
                     }
-
-                    val headerLength = conn.contentLengthLong
-                    val totalBytes = when {
-                        headerLength > 0L -> headerLength
-                        expectedSizeBytes > 0L -> expectedSizeBytes
-                        else -> -1L
-                    }
-                    if (totalBytes > MAX_APK_BYTES) {
-                        throw IOException("Размер APK превышает допустимый лимит")
-                    }
-
-                    var downloaded = 0L
-                    var lastReportedBytes = 0L
-                    var firstTwoChecked = false
-                    val header = ByteArray(2)
-                    var headerCount = 0
-                    val buffer = ByteArray(32 * 1024)
-
-                    onProgress(0L, totalBytes, if (totalBytes > 0L) 0f else null)
-
-                    conn.inputStream.use { input ->
-                        partFile.outputStream().use { output ->
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val read = input.read(buffer)
-                                if (read <= 0) break
-                                if (!firstTwoChecked) {
-                                    var idx = 0
-                                    while (headerCount < 2 && idx < read) {
-                                        header[headerCount++] = buffer[idx++]
-                                    }
-                                    if (headerCount == 2) {
-                                        firstTwoChecked = true
-                                        if (header[0] != 'P'.code.toByte() || header[1] != 'K'.code.toByte()) {
-                                            throw IOException("Скачанный файл не является корректным APK")
-                                        }
-                                    }
-                                }
-                                downloaded += read
-                                if (downloaded > MAX_APK_BYTES) {
-                                    throw IOException("Размер APK превышает допустимый лимит")
-                                }
-                                output.write(buffer, 0, read)
-
-                                if (downloaded - lastReportedBytes >= 65_536L ||
-                                    (totalBytes > 0L && downloaded >= totalBytes)
-                                ) {
-                                    lastReportedBytes = downloaded
-                                    val fraction = if (totalBytes > 0L) {
-                                        (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                                    } else {
-                                        null
-                                    }
-                                    onProgress(downloaded, totalBytes, fraction)
-                                }
-                            }
-                            output.flush()
-                        }
-                    }
-
-                    if (downloaded < 1024L || !firstTwoChecked) {
-                        throw IOException("Файл обновления повреждён или неполный")
-                    }
-
-                    if (finalFile.exists()) {
-                        finalFile.delete()
-                    }
-                    if (!partFile.renameTo(finalFile)) {
-                        partFile.copyTo(finalFile, overwrite = true)
-                        partFile.delete()
-                    }
-
-                    onProgress(downloaded, totalBytes, 1f)
-                    return@withContext Result.success(finalFile)
-                } finally {
-                    conn.disconnect()
                 }
             }
-            throw IOException("Слишком много перенаправлений при скачивании APK")
-        } catch (e: CancellationException) {
-            runCatching { partFile.delete() }
-            throw e
-        } catch (e: Exception) {
-            runCatching { partFile.delete() }
-            Result.failure(e)
         }
     }
 
-    private const val PREFS_NAME = "cloakweb_update_prefs"
-    private const val KEY_PENDING_INSTALL = "pending_install_after_permission"
+    fun getActiveDownloadId(context: Context): Long? {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val id = prefs.getLong(KEY_DOWNLOAD_ID, -1L)
+        return if (id != -1L) id else null
+    }
 
-    fun getDownloadedUpdateApk(context: Context): File? {
-        val file = File(context.applicationContext.cacheDir, UPDATE_APK_FILE_NAME)
-        return if (file.exists() && file.length() > 1024L) file else null
+    fun getActiveDownloadBuildCode(context: Context): Int? {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val code = prefs.getInt(KEY_UPDATE_VERSION_CODE, -1)
+        return if (code != -1) code else null
+    }
+
+    fun clearActiveDownload(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .remove(KEY_DOWNLOAD_ID)
+            .remove(KEY_UPDATE_VERSION_CODE)
+            .apply()
+    }
+
+    fun enqueueDownload(context: Context, update: AppUpdateInfo): Long {
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val fileName = "CloakWeb-update-${update.buildCode}.apk"
+        val destFile = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), fileName)
+        if (destFile.exists()) {
+            runCatching { destFile.delete() }
+        }
+
+        // Remove any prior active download task
+        getActiveDownloadId(context)?.let { oldId ->
+            runCatching { dm.remove(oldId) }
+        }
+
+        val request = DownloadManager.Request(Uri.parse(update.downloadUrl)).apply {
+            setTitle("CloakWeb Update ${update.displayVersion}")
+            setDescription("Загрузка обновления...")
+            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            setAllowedOverMetered(true)
+            setAllowedOverRoaming(true)
+            setMimeType("application/vnd.android.package-archive")
+            setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
+        }
+
+        val downloadId = dm.enqueue(request)
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putLong(KEY_DOWNLOAD_ID, downloadId)
+            .putInt(KEY_UPDATE_VERSION_CODE, update.buildCode)
+            .apply()
+        return downloadId
+    }
+
+    sealed class DownloadStatus {
+        data class Running(val downloadedBytes: Long, val totalBytes: Long, val fraction: Float?) : DownloadStatus()
+        data class Success(val file: File) : DownloadStatus()
+        data class Failed(val message: String) : DownloadStatus()
+        object NotFound : DownloadStatus()
+    }
+
+    fun queryDownloadStatus(context: Context, downloadId: Long, buildCode: Int): DownloadStatus {
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+            ?: return DownloadStatus.Failed("DownloadManager недоступен")
+        val cursor = runCatching {
+            dm.query(DownloadManager.Query().setFilterById(downloadId))
+        }.getOrNull() ?: return DownloadStatus.NotFound
+
+        return cursor.use { c ->
+            if (!c.moveToFirst()) {
+                DownloadStatus.NotFound
+            } else {
+                val statusCol = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                val status = if (statusCol != -1) c.getInt(statusCol) else -1
+                when (status) {
+                    DownloadManager.STATUS_RUNNING, DownloadManager.STATUS_PAUSED, DownloadManager.STATUS_PENDING -> {
+                        val downloadedCol = c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                        val totalCol = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                        val downloaded = if (downloadedCol != -1) c.getLong(downloadedCol) else 0L
+                        val total = if (totalCol != -1) c.getLong(totalCol) else -1L
+                        val fraction = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                        DownloadStatus.Running(downloaded, total, fraction)
+                    }
+                    DownloadManager.STATUS_SUCCESSFUL -> {
+                        val fileName = "CloakWeb-update-$buildCode.apk"
+                        val file = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), fileName)
+                        if (validateApkFile(file)) {
+                            clearActiveDownload(context)
+                            DownloadStatus.Success(file)
+                        } else {
+                            runCatching { file.delete() }
+                            runCatching { dm.remove(downloadId) }
+                            clearActiveDownload(context)
+                            DownloadStatus.Failed("Файл обновления повреждён или не прошёл проверку")
+                        }
+                    }
+                    DownloadManager.STATUS_FAILED -> {
+                        val reasonCol = c.getColumnIndex(DownloadManager.COLUMN_REASON)
+                        val reason = if (reasonCol != -1) c.getInt(reasonCol) else -1
+                        val fileName = "CloakWeb-update-$buildCode.apk"
+                        val file = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), fileName)
+                        runCatching { file.delete() }
+                        runCatching { dm.remove(downloadId) }
+                        clearActiveDownload(context)
+                        val reasonMsg = when (reason) {
+                            DownloadManager.ERROR_CANNOT_RESUME -> "Невозможно возобновить загрузку"
+                            DownloadManager.ERROR_DEVICE_NOT_FOUND -> "Внешний накопитель не найден"
+                            DownloadManager.ERROR_FILE_ALREADY_EXISTS -> "Файл уже существует"
+                            DownloadManager.ERROR_FILE_ERROR -> "Ошибка файловой системы"
+                            DownloadManager.ERROR_HTTP_DATA_ERROR -> "Ошибка данных HTTP"
+                            DownloadManager.ERROR_INSUFFICIENT_SPACE -> "Недостаточно места на накопителе"
+                            DownloadManager.ERROR_TOO_MANY_REDIRECTS -> "Слишком много перенаправлений"
+                            DownloadManager.ERROR_UNHANDLED_HTTP_CODE -> "Неизвестный HTTP код ошибки"
+                            else -> "Ошибка загрузки обновления (код: $reason)"
+                        }
+                        DownloadStatus.Failed(reasonMsg)
+                    }
+                    else -> DownloadStatus.Running(0L, -1L, null)
+                }
+            }
+        }
+    }
+
+    fun cancelDownload(context: Context, downloadId: Long) {
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+        runCatching { dm?.remove(downloadId) }
+        val buildCode = getActiveDownloadBuildCode(context)
+        if (buildCode != null) {
+            val file = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "CloakWeb-update-$buildCode.apk")
+            runCatching { file.delete() }
+        }
+        clearActiveDownload(context)
+    }
+
+    fun getDownloadedUpdateApk(context: Context, buildCode: Int? = null): File? {
+        val downloadDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+        if (downloadDir != null && downloadDir.exists()) {
+            if (buildCode != null) {
+                val target = File(downloadDir, "CloakWeb-update-$buildCode.apk")
+                if (validateApkFile(target)) return target
+            } else {
+                val candidates = downloadDir.listFiles { file ->
+                    file.name.startsWith("CloakWeb-update-") && file.name.endsWith(".apk")
+                }?.sortedByDescending { parseBuildCode(it.name) ?: 0 }
+                val best = candidates?.firstOrNull { validateApkFile(it) }
+                if (best != null) return best
+            }
+        }
+        val cacheFile = File(context.applicationContext.cacheDir, UPDATE_APK_FILE_NAME)
+        if (validateApkFile(cacheFile)) return cacheFile
+        return null
     }
 
     fun isPendingInstall(context: Context): Boolean {
@@ -402,16 +481,11 @@ object AppUpdateManager {
         context.startActivity(installIntent)
     }
 
-    /**
-     * Called on application resume (e.g. from MainActivity.onResume or Lifecycle.Event.ON_RESUME).
-     * If the user was redirected to Settings to grant install permission and has now granted it,
-     * immediately starts installing the downloaded CloakWeb-update.apk without re-downloading.
-     */
     fun checkAndResumePendingInstall(context: Context): Boolean {
         if (!isPendingInstall(context)) return false
         if (canRequestPackageInstalls(context)) {
             val apk = getDownloadedUpdateApk(context)
-            if (apk != null) {
+            if (apk != null && validateApkFile(apk)) {
                 setPendingInstall(context, false)
                 launchApkInstaller(context, apk)
                 return true

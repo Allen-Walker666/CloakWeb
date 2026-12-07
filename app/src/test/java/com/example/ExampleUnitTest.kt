@@ -66,4 +66,40 @@ class ExampleUnitTest {
         assertEquals(99, com.example.data.AppUpdateManager.parseBuildCode("v1.99"))
         assertEquals(null, com.example.data.AppUpdateManager.parseBuildCode(""))
     }
+
+    @Test
+    fun appUpdateManagerValidatesApkHeaderAndSize() {
+        val tempValid = java.io.File.createTempFile("test_valid_apk", ".apk")
+        tempValid.deleteOnExit()
+        tempValid.outputStream().use { out ->
+            out.write(0x50) // 'P'
+            out.write(0x4B) // 'K'
+            // write bytes so total length > 1_048_576L
+            val padding = ByteArray(1024)
+            repeat(1025) { out.write(padding) }
+        }
+
+        assertTrue(com.example.data.AppUpdateManager.validateApkHeader(tempValid))
+        assertTrue(com.example.data.AppUpdateManager.validateApkFile(tempValid))
+
+        val tempInvalidHeader = java.io.File.createTempFile("test_invalid_apk", ".apk")
+        tempInvalidHeader.deleteOnExit()
+        tempInvalidHeader.outputStream().use { out ->
+            out.write(0x00)
+            out.write(0x00)
+            val padding = ByteArray(1024)
+            repeat(1025) { out.write(padding) }
+        }
+        org.junit.Assert.assertFalse(com.example.data.AppUpdateManager.validateApkHeader(tempInvalidHeader))
+        org.junit.Assert.assertFalse(com.example.data.AppUpdateManager.validateApkFile(tempInvalidHeader))
+
+        val tempSmall = java.io.File.createTempFile("test_small_apk", ".apk")
+        tempSmall.deleteOnExit()
+        tempSmall.outputStream().use { out ->
+            out.write(0x50)
+            out.write(0x4B)
+        }
+        assertTrue(com.example.data.AppUpdateManager.validateApkHeader(tempSmall))
+        org.junit.Assert.assertFalse(com.example.data.AppUpdateManager.validateApkFile(tempSmall))
+    }
 }

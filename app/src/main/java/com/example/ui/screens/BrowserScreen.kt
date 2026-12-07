@@ -15,6 +15,7 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.URLUtil
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.animation.AnimatedVisibility
@@ -63,6 +64,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -317,6 +319,10 @@ fun BrowserScreen(
     onOpenUrlInNewContainer: (String) -> Unit = {},
     onExternalActivityLaunch: () -> Unit = {},
     onAddressBarFocusChanged: (Boolean) -> Unit = {},
+    onCloseTab: (String) -> Unit = {},
+    onCloseTabsSheet: () -> Unit = {},
+    onCloseHistorySheet: () -> Unit = {},
+    onCloseProfileSheet: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -414,6 +420,7 @@ fun BrowserScreen(
     var isAddressBarFocused by remember { mutableStateOf(false) }
     var addressFieldValue by remember { mutableStateOf(TextFieldValue(activeTab.url)) }
     val addressBarFocusRequester = remember { FocusRequester() }
+    var lastBackPressTimestamp by remember { mutableLongStateOf(0L) }
 
     fun focusMainAddressBar() {
         isAddressBarFocused = true
@@ -1629,29 +1636,111 @@ fun BrowserScreen(
         }
     }
 
-    // System Back navigation -> GeckoSession.goBack()
-    BackHandler(enabled = !state.isAppLocked && !activeTab.isStartPage && activeTab.canGoBack) {
-        val holder = sessionPool[activeTab.id]
-        if (holder != null && !holder.closed.get() && holder.canGoBack) {
-            holder.session.goBack()
+    // Unified prioritized BackHandler
+    BackHandler(enabled = !state.isAppLocked) {
+        when {
+            // 1. Any open menu, sheet, dialog, search or overlay: close it
+            isFullscreenContent -> {
+                sessionPool[activeTab.id]?.takeIf { !it.closed.get() }?.let { holder ->
+                    runCatching { holder.session.exitFullScreen() }
+                }
+                isFullscreenContent = false
+                currentFullscreenCallback(false)
+            }
+            isFindInPageOpen -> {
+                closeFindInPage()
+            }
+            isAddressBarFocused -> {
+                focusManager.clearFocus()
+                isAddressBarFocused = false
+            }
+            activePopup != null -> {
+                closePopup(activePopup)
+            }
+            pendingPrompt != null -> {
+                runCatching {
+                    when (val p = pendingPrompt) {
+                        is PendingGeckoPrompt.Alert -> p.result.complete(p.prompt.dismiss())
+                        is PendingGeckoPrompt.Confirm -> p.result.complete(p.prompt.dismiss())
+                        is PendingGeckoPrompt.TextInput -> p.result.complete(p.prompt.dismiss())
+                        is PendingGeckoPrompt.Auth -> p.result.complete(p.prompt.dismiss())
+                        is PendingGeckoPrompt.Choice -> p.result.complete(p.prompt.dismiss())
+                        is PendingGeckoPrompt.Popup -> p.result.complete(p.prompt.dismiss())
+                        is PendingGeckoPrompt.BeforeUnload -> p.result.complete(p.prompt.dismiss())
+                        null -> Unit
+                    }
+                }
+                pendingPrompt = null
+            }
+            contextMenuTarget != null -> {
+                contextMenuTarget = null
+            }
+            showAddBookmarkDialog -> {
+                showAddBookmarkDialog = false
+            }
+            editingBookmark != null -> {
+                editingBookmark = null
+            }
+            showAiSheet -> {
+                showAiSheet = false
+            }
+            showQuickProfileSheet -> {
+                showQuickProfileSheet = false
+            }
+            state.showTempAccountPanel -> {
+                onShowTempAccountPanel(false)
+            }
+            state.showTabsSheet -> {
+                onCloseTabsSheet()
+            }
+            state.showHistorySheet -> {
+                onCloseHistorySheet()
+            }
+            state.showProfileSheet -> {
+                onCloseProfileSheet()
+            }
+            // 2. Otherwise, if active tab can go back: go back in session history
+            !activeTab.isStartPage && ((sessionPool[activeTab.id]?.let { !it.closed.get() && it.canGoBack } == true) || activeTab.canGoBack) -> {
+                sessionPool[activeTab.id]?.takeIf { !it.closed.get() }?.session?.goBack()
+            }
+            // 3. Otherwise, if active tab has a loaded website (URL not empty and not start page)
+            !activeTab.isStartPage && activeTab.url.isNotBlank() -> {
+                if (state.tabs.size > 1) {
+                    closeHolder(sessionPool.remove(activeTab.id))
+                    crashedTabs.remove(activeTab.id)
+                    translatedTabs.remove(activeTab.id)
+                    tabShowingOriginal.remove(activeTab.id)
+                    translateBannerDismissed.remove(activeTab.id)
+                    detectedPageLanguages.remove(activeTab.id)
+                    translateOfferDismissed.remove(activeTab.id)
+                    onCloseTab(activeTab.id)
+                } else {
+                    closeHolder(sessionPool.remove(activeTab.id))
+                    crashedTabs.remove(activeTab.id)
+                    translatedTabs.remove(activeTab.id)
+                    tabShowingOriginal.remove(activeTab.id)
+                    translateBannerDismissed.remove(activeTab.id)
+                    detectedPageLanguages.remove(activeTab.id)
+                    translateOfferDismissed.remove(activeTab.id)
+                    onOpenStartPage()
+                }
+            }
+            // 4. Otherwise (already on start page with empty page): double press within 2s exits app
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressTimestamp < 2000L) {
+                    val activity = (context as? MainActivity) ?: context.findMainActivity()
+                    activity?.finish()
+                } else {
+                    lastBackPressTimestamp = now
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.browser_back_press_exit_prompt),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         }
-    }
-
-    BackHandler(enabled = !state.isAppLocked && isFindInPageOpen) {
-        closeFindInPage()
-    }
-
-    BackHandler(enabled = !state.isAppLocked && isAddressBarFocused) {
-        focusManager.clearFocus()
-        isAddressBarFocused = false
-    }
-
-    BackHandler(enabled = !state.isAppLocked && isFullscreenContent) {
-        sessionPool[activeTab.id]?.takeIf { !it.closed.get() }?.let { holder ->
-            runCatching { holder.session.exitFullScreen() }
-        }
-        isFullscreenContent = false
-        currentFullscreenCallback(false)
     }
 
     suspend fun extractActivePageText(): String {

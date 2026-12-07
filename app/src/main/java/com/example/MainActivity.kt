@@ -91,7 +91,9 @@ import com.example.viewmodel.CloakUiState
 import com.example.viewmodel.CloakViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoResult
@@ -323,6 +325,7 @@ class MainActivity : FragmentActivity() {
             defaultHandler?.uncaughtException(thread, throwable)
         }
         CrashReporter.install(applicationContext)
+        AppUpdateManager.cleanupBrokenUpdates(applicationContext)
         runCatching { GeckoEngineManager.setActivityDelegate(geckoActivityDelegate) }
         if (savedInstanceState == null) {
             runCatching { dispatchIncomingIntent(intent) }
@@ -655,6 +658,68 @@ private fun CloakWebRoot(
             }
 
             val updateInfo = availableUpdate
+            LaunchedEffect(updateInfo?.buildCode) {
+                val info = updateInfo ?: return@LaunchedEffect
+                val activeId = AppUpdateManager.getActiveDownloadId(context)
+                val activeBuildCode = AppUpdateManager.getActiveDownloadBuildCode(context)
+                if (activeId != null && activeBuildCode == info.buildCode && !isDownloadingUpdate) {
+                    isDownloadingUpdate = true
+                    updateError = null
+                    activeDownloadJob = updateScope.launch {
+                        try {
+                            while (isActive && isDownloadingUpdate) {
+                                delay(500L)
+                                when (val status = AppUpdateManager.queryDownloadStatus(context, activeId, info.buildCode)) {
+                                    is AppUpdateManager.DownloadStatus.Running -> {
+                                        downloadProgress = status.fraction
+                                        val downloadedMb = status.downloadedBytes / (1024f * 1024f)
+                                        val totalMb = status.totalBytes / (1024f * 1024f)
+                                        downloadProgressLabel = if (status.totalBytes > 0L && status.fraction != null) {
+                                            val pct = (status.fraction * 100f).toInt().coerceIn(0, 100)
+                                            String.format(
+                                                Locale.US,
+                                                "%d%% (%.1f / %.1f МБ)",
+                                                pct,
+                                                downloadedMb,
+                                                totalMb
+                                            )
+                                        } else {
+                                            String.format(Locale.US, "%.1f МБ", downloadedMb)
+                                        }
+                                    }
+                                    is AppUpdateManager.DownloadStatus.Success -> {
+                                        isDownloadingUpdate = false
+                                        suppressNextAutoLock.value = true
+                                        val launchRes = AppUpdateManager.launchApkInstaller(context, status.file)
+                                        launchRes.onSuccess {
+                                            availableUpdate = null
+                                        }.onFailure { err ->
+                                            updateError = context.getString(
+                                                R.string.update_install_failed,
+                                                err.localizedMessage ?: err.javaClass.simpleName
+                                            )
+                                        }
+                                        break
+                                    }
+                                    is AppUpdateManager.DownloadStatus.Failed -> {
+                                        isDownloadingUpdate = false
+                                        updateError = status.message
+                                        break
+                                    }
+                                    is AppUpdateManager.DownloadStatus.NotFound -> {
+                                        isDownloadingUpdate = false
+                                        break
+                                    }
+                                }
+                            }
+                        } finally {
+                            isDownloadingUpdate = false
+                            activeDownloadJob = null
+                        }
+                    }
+                }
+            }
+
             if (updateInfo != null && !state.isAppLocked && crashReport == null) {
                 AppUpdateDialog(
                     update = updateInfo,
@@ -666,51 +731,60 @@ private fun CloakWebRoot(
                         if (isDownloadingUpdate) return@AppUpdateDialog
                         isDownloadingUpdate = true
                         updateError = null
-                        downloadProgress = 0f
+                        downloadProgress = null
                         downloadProgressLabel = "0%"
                         activeDownloadJob = updateScope.launch {
                             try {
-                                val downloadResult = AppUpdateManager.downloadUpdateApk(
-                                    context = context,
-                                    downloadUrl = updateInfo.downloadUrl,
-                                    expectedSizeBytes = updateInfo.fileSizeBytes,
-                                    onProgress = { downloaded, total, fraction ->
-                                        val downloadedMb = downloaded / (1024f * 1024f)
-                                        val label = if (total > 0L && fraction != null) {
-                                            val totalMb = total / (1024f * 1024f)
-                                            val pct = (fraction * 100f).toInt().coerceIn(0, 100)
-                                            String.format(
-                                                Locale.US,
-                                                "%d%% (%.1f / %.1f МБ)",
-                                                pct,
-                                                downloadedMb,
-                                                totalMb
-                                            )
-                                        } else {
-                                            String.format(Locale.US, "%.1f МБ", downloadedMb)
+                                val downloadId = AppUpdateManager.enqueueDownload(context, updateInfo)
+                                while (isActive && isDownloadingUpdate) {
+                                    delay(500L)
+                                    when (val status = AppUpdateManager.queryDownloadStatus(context, downloadId, updateInfo.buildCode)) {
+                                        is AppUpdateManager.DownloadStatus.Running -> {
+                                            downloadProgress = status.fraction
+                                            val downloadedMb = status.downloadedBytes / (1024f * 1024f)
+                                            val totalMb = status.totalBytes / (1024f * 1024f)
+                                            downloadProgressLabel = if (status.totalBytes > 0L && status.fraction != null) {
+                                                val pct = (status.fraction * 100f).toInt().coerceIn(0, 100)
+                                                String.format(
+                                                    Locale.US,
+                                                    "%d%% (%.1f / %.1f МБ)",
+                                                    pct,
+                                                    downloadedMb,
+                                                    totalMb
+                                                )
+                                            } else {
+                                                String.format(Locale.US, "%.1f МБ", downloadedMb)
+                                            }
                                         }
-                                        updateScope.launch {
-                                            downloadProgress = fraction
-                                            downloadProgressLabel = label
+                                        is AppUpdateManager.DownloadStatus.Success -> {
+                                            isDownloadingUpdate = false
+                                            suppressNextAutoLock.value = true
+                                            val launchRes = AppUpdateManager.launchApkInstaller(context, status.file)
+                                            launchRes.onSuccess {
+                                                availableUpdate = null
+                                            }.onFailure { err ->
+                                                updateError = context.getString(
+                                                    R.string.update_install_failed,
+                                                    err.localizedMessage ?: err.javaClass.simpleName
+                                                )
+                                            }
+                                            break
+                                        }
+                                        is AppUpdateManager.DownloadStatus.Failed -> {
+                                            isDownloadingUpdate = false
+                                            updateError = status.message
+                                            break
+                                        }
+                                        is AppUpdateManager.DownloadStatus.NotFound -> {
+                                            isDownloadingUpdate = false
+                                            updateError = "Загрузка не найдена"
+                                            break
                                         }
                                     }
-                                )
-                                downloadResult.onSuccess { apkFile ->
-                                    isDownloadingUpdate = false
-                                    suppressNextAutoLock.value = true
-                                    val launchRes = AppUpdateManager.launchApkInstaller(context, apkFile)
-                                    launchRes.onSuccess {
-                                        availableUpdate = null
-                                    }.onFailure { err ->
-                                        updateError = context.getString(
-                                            R.string.update_install_failed,
-                                            err.localizedMessage ?: err.javaClass.simpleName
-                                        )
-                                    }
-                                }.onFailure { err ->
-                                    isDownloadingUpdate = false
-                                    updateError = err.localizedMessage ?: "Ошибка загрузки обновления"
                                 }
+                            } catch (e: Exception) {
+                                isDownloadingUpdate = false
+                                updateError = e.localizedMessage ?: "Ошибка запуска загрузки"
                             } finally {
                                 isDownloadingUpdate = false
                                 activeDownloadJob = null
@@ -718,6 +792,12 @@ private fun CloakWebRoot(
                         }
                     },
                     onDismiss = {
+                        if (isDownloadingUpdate) {
+                            val activeId = AppUpdateManager.getActiveDownloadId(context)
+                            if (activeId != null) {
+                                AppUpdateManager.cancelDownload(context, activeId)
+                            }
+                        }
                         activeDownloadJob?.cancel()
                         activeDownloadJob = null
                         isDownloadingUpdate = false
@@ -874,7 +954,11 @@ private fun CloakWebApp(
                     onRefreshTempInbox = viewModel::refreshActiveTempInbox,
                     onBindTempAccountDomain = viewModel::bindActiveTempAccountDomain,
                     onOpenUrlInNewContainer = viewModel::openUrlInNewIsolatedContainer,
-                    onExternalActivityLaunch = onExternalActivityLaunch
+                    onExternalActivityLaunch = onExternalActivityLaunch,
+                    onCloseTab = viewModel::closeTab,
+                    onCloseTabsSheet = { viewModel.setShowTabsSheet(false) },
+                    onCloseHistorySheet = { viewModel.setShowHistorySheet(false) },
+                    onCloseProfileSheet = { viewModel.setShowProfileSheet(false) }
                 )
             }
 

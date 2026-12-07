@@ -38,6 +38,7 @@
     <string name="browser_close_all_tabs">Закрыть все</string>
     <string name="browser_close_tab_cd">Закрыть вкладку</string>
     <string name="browser_start_page_title">Стартовая страница</string>
+    <string name="browser_back_press_exit_prompt">Нажмите «Назад» ещё раз для выхода</string>
     <string name="browser_session_wiped">Cookies, кеш и локальное хранилище очищены</string>
     <string name="browser_blocked_scheme">Небезопасная схема ссылки заблокирована</string>
     <string name="browser_desktop_badge">ПК</string>
