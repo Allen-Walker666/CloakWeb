@@ -890,4 +890,83 @@
   window.addEventListener("hashchange", function () {
     scheduleLanguageDetection(800);
   });
+
+  function ensureDownloadPort() {
+    if (!port && !isConnecting) {
+      connectPort();
+    }
+    return port;
+  }
+
+  document.addEventListener("click", function (e) {
+    try {
+      const target = e.target;
+      if (!target) return;
+      const anchor = target.closest ? target.closest("a") : null;
+      if (!anchor) return;
+
+      const rawHref = anchor.getAttribute("href") || "";
+      const href = anchor.href || rawHref;
+      if (!href) return;
+
+      const hasDownloadAttr = anchor.hasAttribute("download");
+      const downloadFilename = (anchor.getAttribute("download") || "").trim();
+      const lowerHref = href.toLowerCase();
+      const isBlob = lowerHref.startsWith("blob:");
+      const isData = lowerHref.startsWith("data:");
+      const isAttachment = lowerHref.includes("response-content-disposition=attachment") ||
+        lowerHref.includes("download=") ||
+        /[?&]download($|&|=)/i.test(href);
+
+      if (!hasDownloadAttr && !isBlob && !isData && !isAttachment) return;
+
+      if (isBlob || isData) {
+        e.preventDefault();
+        e.stopPropagation();
+        const fallbackName = downloadFilename || "image.png";
+        if (isData) {
+          const p = ensureDownloadPort();
+          if (p) {
+            p.postMessage({
+              action: "downloadDataUrl",
+              dataUrl: href,
+              filename: fallbackName
+            });
+          }
+        } else {
+          fetch(href)
+            .then(function (r) { return r.blob(); })
+            .then(function (blob) {
+              const reader = new FileReader();
+              reader.onloadend = function () {
+                const p = ensureDownloadPort();
+                if (p && reader.result) {
+                  p.postMessage({
+                    action: "downloadDataUrl",
+                    dataUrl: reader.result,
+                    filename: fallbackName
+                  });
+                }
+              };
+              reader.readAsDataURL(blob);
+            })
+            .catch(function () {});
+        }
+        return;
+      }
+
+      if ((hasDownloadAttr || isAttachment) && (lowerHref.startsWith("http://") || lowerHref.startsWith("https://"))) {
+        e.preventDefault();
+        e.stopPropagation();
+        const p = ensureDownloadPort();
+        if (p) {
+          p.postMessage({
+            action: "downloadUrl",
+            url: href,
+            filename: downloadFilename
+          });
+        }
+      }
+    } catch (_) {}
+  }, true);
 })();

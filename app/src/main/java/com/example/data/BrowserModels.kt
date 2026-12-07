@@ -350,7 +350,9 @@ data class BrowserTab(
     val progress: Int = 0,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
-    val reloadNonce: Long = 0L
+    val reloadNonce: Long = 0L,
+    val savedSessionState: org.mozilla.geckoview.GeckoSession.SessionState? = null,
+    val needsAutoRestore: Boolean = false
 )
 
 data class BookmarkItem(

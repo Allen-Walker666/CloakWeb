@@ -55,6 +55,12 @@ object GeckoEngineManager {
     @Volatile
     var onPageLanguageDetected: ((session: GeckoSession, pageUrl: String, htmlLang: String, sample: String) -> Unit)? = null
 
+    @Volatile
+    var onDownloadDataUrl: ((session: GeckoSession, dataUrl: String, filename: String) -> Unit)? = null
+
+    @Volatile
+    var onDownloadUrl: ((session: GeckoSession, url: String, filename: String) -> Unit)? = null
+
     private val GOOGLE_AUTH_HOSTS = setOf(
         "accounts.google.com",
         "googleusercontent.com",
@@ -499,6 +505,22 @@ object GeckoEngineManager {
                                         val sample = json.optString("sample", "")
                                         val pageUrl = json.optString("url", "")
                                         onPageLanguageDetected?.invoke(session, pageUrl, htmlLang, sample)
+                                    }
+
+                                    "downloadDataUrl" -> {
+                                        val dataUrl = json.optString("dataUrl", "")
+                                        val filename = json.optString("filename", "")
+                                        if (dataUrl.isNotBlank()) {
+                                            onDownloadDataUrl?.invoke(session, dataUrl, filename)
+                                        }
+                                    }
+
+                                    "downloadUrl" -> {
+                                        val url = json.optString("url", "")
+                                        val filename = json.optString("filename", "")
+                                        if (url.isNotBlank()) {
+                                            onDownloadUrl?.invoke(session, url, filename)
+                                        }
                                     }
                                 }
                             }

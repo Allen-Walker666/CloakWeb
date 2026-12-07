@@ -4,12 +4,14 @@ import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -17,6 +19,11 @@ import android.webkit.URLUtil
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -144,7 +151,8 @@ private class TabGeckoHolder(
     var pendingForcedLoadUrl: String? = null,
     var isGoogleAuth: Boolean = false,
     var attachedView: GeckoView? = null,
-    var currentScrollY: Int = 0
+    var currentScrollY: Int = 0,
+    var savedSessionState: GeckoSession.SessionState? = null
 ) {
     fun hasLoadedUrl(targetUrl: String): Boolean {
         if (targetUrl.isBlank()) return false
@@ -157,6 +165,89 @@ private class TabGeckoHolder(
                 currentUrl.trimEnd('/') == normalizedTarget ||
                 lastRequestedUrl.trimEnd('/') == normalizedTarget
             )
+    }
+}
+
+private fun isDirectImageUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val clean = url.substringBefore('?').substringBefore('#').lowercase()
+    return clean.endsWith(".png") || clean.endsWith(".jpg") ||
+        clean.endsWith(".jpeg") || clean.endsWith(".webp") ||
+        clean.endsWith(".gif")
+}
+
+private fun isAttachmentDownloadUrl(uri: String): Boolean {
+    val lower = uri.lowercase()
+    return lower.contains("response-content-disposition=attachment") ||
+        lower.contains("download=") ||
+        Regex("[?&]download(=|&|$)", RegexOption.IGNORE_CASE).containsMatchIn(uri)
+}
+
+private fun saveBase64ToDownloads(
+    context: Context,
+    dataUrl: String,
+    suggestedFilename: String?
+): Boolean {
+    return try {
+        val commaIndex = dataUrl.indexOf(',')
+        val meta = if (commaIndex > 0) dataUrl.substring(0, commaIndex) else ""
+        val base64Content = if (commaIndex >= 0) dataUrl.substring(commaIndex + 1) else dataUrl
+        val mimeType = meta.substringAfter("data:", "")
+            .substringBefore(";")
+            .trim()
+            .ifBlank { "application/octet-stream" }
+        val bytes = android.util.Base64.decode(base64Content, android.util.Base64.DEFAULT)
+
+        val ext = when {
+            mimeType.contains("png") -> "png"
+            mimeType.contains("jpeg") || mimeType.contains("jpg") -> "jpg"
+            mimeType.contains("webp") -> "webp"
+            mimeType.contains("gif") -> "gif"
+            mimeType.contains("svg") -> "svg"
+            mimeType.contains("pdf") -> "pdf"
+            else -> "bin"
+        }
+        var fileName = suggestedFilename
+            ?.replace('/', '_')
+            ?.replace('\\', '_')
+            ?.replace("\r", "")
+            ?.replace("\n", "")
+            ?.trimStart('.')
+            ?.trim()
+            ?.ifBlank { null }
+        if (fileName == null) {
+            fileName = "download_${System.currentTimeMillis()}.$ext"
+        } else if (!fileName.contains('.')) {
+            fileName = "$fileName.$ext"
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val contentValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
+                ?: return false
+            resolver.openOutputStream(uri)?.use { os ->
+                os.write(bytes)
+                os.flush()
+            } ?: return false
+        } else {
+            @Suppress("DEPRECATION")
+            val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            downloadsDir.mkdirs()
+            val file = java.io.File(downloadsDir, fileName)
+            file.outputStream().use { os ->
+                os.write(bytes)
+                os.flush()
+            }
+        }
+        true
+    } catch (e: Throwable) {
+        android.util.Log.e("BrowserScreen", "Failed to save base64 data to Downloads", e)
+        false
     }
 }
 
@@ -235,6 +326,8 @@ private class PullRefreshGeckoContainer(context: Context) : FrameLayout(context)
 
 private object BrowserSessionStore {
     val sessions = mutableStateMapOf<String, TabGeckoHolder>()
+    val savedSessionStates = mutableStateMapOf<String, GeckoSession.SessionState>()
+    val needsAutoRestoreTabs = mutableStateMapOf<String, Boolean>()
     val translatedTabs = mutableStateMapOf<String, Boolean>()
     val tabShowingOriginal = mutableStateMapOf<String, Boolean>()
     val translateBannerDismissed = mutableStateMapOf<String, Boolean>()
@@ -323,6 +416,8 @@ fun BrowserScreen(
     onCloseTabsSheet: () -> Unit = {},
     onCloseHistorySheet: () -> Unit = {},
     onCloseProfileSheet: () -> Unit = {},
+    onUpdateTabSavedSessionState: (String, GeckoSession.SessionState?) -> Unit = { _, _ -> },
+    onSetTabNeedsAutoRestore: (String, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -442,6 +537,7 @@ fun BrowserScreen(
     // Stable updated references for GeckoSession delegate callbacks
     val currentProfile by rememberUpdatedState(activeProfile)
     val currentSettings by rememberUpdatedState(state.settings)
+    val currentActiveTab by rememberUpdatedState(activeTab)
     val currentActiveTabId by rememberUpdatedState(activeTab.id)
     val currentNavCallback by rememberUpdatedState(onTabNavigationUpdate)
     val currentHistoryCallback by rememberUpdatedState(onRecordHistory)
@@ -451,12 +547,18 @@ fun BrowserScreen(
     val currentInstallXpiCallback by rememberUpdatedState(onInstallXpiUrl)
     val currentFullscreenCallback by rememberUpdatedState(onFullscreenChanged)
     val currentExternalLaunchCallback by rememberUpdatedState(onExternalActivityLaunch)
+    val currentUpdateSavedStateCallback by rememberUpdatedState(onUpdateTabSavedSessionState)
+    val currentSetNeedsAutoRestoreCallback by rememberUpdatedState(onSetTabNeedsAutoRestore)
 
     // Process-persisted pool of live GeckoSessions keyed by tabId so returning from Settings never reloads pages
     val sessionPool = BrowserSessionStore.sessions
+    val savedSessionStates = BrowserSessionStore.savedSessionStates
+    val needsAutoRestoreTabs = BrowserSessionStore.needsAutoRestoreTabs
     val crashedTabs = remember { mutableStateMapOf<String, Boolean>() }
+    val tabCrashTimestamps = remember { mutableMapOf<String, MutableList<Long>>() }
     var poolRevision by remember { mutableIntStateOf(0) }
     var attachedGeckoView by remember { mutableStateOf<GeckoView?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     fun resetTabTranslationState(tabId: String) {
         translatedTabs[tabId] = false
@@ -623,7 +725,8 @@ fun BrowserScreen(
         contentDisposition: String?,
         mimeType: String?,
         cookies: String? = null,
-        referer: String? = null
+        referer: String? = null,
+        suggestedFilename: String? = null
     ) {
         val parsedUri = runCatching { Uri.parse(url) }.getOrNull()
         val scheme = parsedUri?.scheme?.lowercase()
@@ -632,8 +735,9 @@ fun BrowserScreen(
             return
         }
 
-        val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
-        val safeFileName = guessed
+        val rawName = suggestedFilename?.takeIf { it.isNotBlank() }
+            ?: URLUtil.guessFileName(url, contentDisposition, mimeType)
+        val safeFileName = rawName
             .replace('/', '_')
             .replace('\\', '_')
             .replace("\r", "")
@@ -701,7 +805,8 @@ fun BrowserScreen(
         contentDisposition: String?,
         mimeType: String?,
         referer: String?,
-        headerCookie: String? = null
+        headerCookie: String? = null,
+        suggestedFilename: String? = null
     ) {
         if (!isHttpOrHttps(url)) {
             currentBlockedCallback()
@@ -718,7 +823,7 @@ fun BrowserScreen(
                         targetUrl = url,
                         timeoutMs = 1_500L
                     )
-                }
+                }?.takeIf { it.isNotBlank() }
                 ?: runCatching {
                     android.webkit.CookieManager.getInstance().getCookie(url)
                 }.getOrNull()
@@ -729,8 +834,65 @@ fun BrowserScreen(
                 contentDisposition = contentDisposition,
                 mimeType = mimeType,
                 cookies = resolvedCookies,
-                referer = referer
+                referer = referer,
+                suggestedFilename = suggestedFilename
             )
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val tab = currentActiveTab
+                val activeHolder = sessionPool[tab.id]
+                if (activeHolder != null && !activeHolder.closed.get() && activeHolder.session.isOpen) {
+                    runCatching {
+                        activeHolder.session.setActive(true)
+                        activeHolder.session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+                    }
+                }
+                if (needsAutoRestoreTabs[tab.id] == true || tab.needsAutoRestore) {
+                    poolRevision += 1
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    DisposableEffect(context) {
+        GeckoEngineManager.onDownloadDataUrl = { _, dataUrl, filename ->
+            coroutineScope.launch(Dispatchers.IO) {
+                val ok = saveBase64ToDownloads(context, dataUrl, filename)
+                withContext(Dispatchers.Main) {
+                    if (ok) {
+                        Toast.makeText(context, "Файл сохранён в Загрузки", Toast.LENGTH_SHORT).show()
+                    } else {
+                        currentShowMessageCallback(downloadFailedMsg)
+                    }
+                }
+            }
+        }
+        GeckoEngineManager.onDownloadUrl = { session, url, filename ->
+            val referer = sessionPool.values
+                .firstOrNull { it.session === session }
+                ?.currentUrl
+                ?.takeIf { isHttpOrHttps(it) }
+            startAuthenticatedDownload(
+                session = session,
+                url = url,
+                contentDisposition = null,
+                mimeType = null,
+                referer = referer,
+                headerCookie = null,
+                suggestedFilename = filename
+            )
+        }
+        onDispose {
+            GeckoEngineManager.onDownloadDataUrl = null
+            GeckoEngineManager.onDownloadUrl = null
         }
     }
 
@@ -1048,6 +1210,17 @@ fun BrowserScreen(
                 session: GeckoSession,
                 nestedUri: String
             ): GeckoResult<GeckoSession> {
+                if (isAttachmentDownloadUrl(nestedUri) && isHttpOrHttps(nestedUri)) {
+                    startAuthenticatedDownload(
+                        session = session,
+                        url = nestedUri,
+                        contentDisposition = null,
+                        mimeType = null,
+                        referer = popupHolder.currentUrl.takeIf { isHttpOrHttps(it) },
+                        headerCookie = null
+                    )
+                    return GeckoResult.fromValue(null)
+                }
                 if (isHttpOrHttps(nestedUri)) {
                     session.loadUri(nestedUri)
                 } else if (nestedUri.isNotBlank() && nestedUri != "about:blank") {
@@ -1175,11 +1348,24 @@ fun BrowserScreen(
             override fun onNewSession(
                 session: GeckoSession,
                 uri: String
-            ): GeckoResult<GeckoSession> = openChildPopupSession(
-                parentSession = session,
-                uri = uri,
-                isIncognito = holder.isIncognito
-            )
+            ): GeckoResult<GeckoSession> {
+                if (isAttachmentDownloadUrl(uri) && isHttpOrHttps(uri)) {
+                    startAuthenticatedDownload(
+                        session = session,
+                        url = uri,
+                        contentDisposition = null,
+                        mimeType = null,
+                        referer = holder.currentUrl.takeIf { isHttpOrHttps(it) },
+                        headerCookie = null
+                    )
+                    return GeckoResult.fromValue(null)
+                }
+                return openChildPopupSession(
+                    parentSession = session,
+                    uri = uri,
+                    isIncognito = holder.isIncognito
+                )
+            }
         }
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
@@ -1200,6 +1386,16 @@ fun BrowserScreen(
                 holder.progress = progress.coerceIn(0, 100)
                 holder.isLoading = progress < 100
                 emitTabNavState(tabId, holder)
+            }
+
+            override fun onSessionStateChange(
+                session: GeckoSession,
+                sessionState: GeckoSession.SessionState
+            ) {
+                if (holder.closed.get()) return
+                holder.savedSessionState = sessionState
+                savedSessionStates[tabId] = sessionState
+                currentUpdateSavedStateCallback(tabId, sessionState)
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
@@ -1270,19 +1466,35 @@ fun BrowserScreen(
             }
 
             override fun onCrash(session: GeckoSession) {
+                holder.savedSessionState?.let { savedSessionStates[tabId] = it }
                 sessionPool.remove(tabId)
                 closeHolder(holder)
-                crashedTabs[tabId] = true
-                currentNavCallback(tabId, null, null, false, 0, false, false)
-                poolRevision += 1
+                val now = System.currentTimeMillis()
+                val list = tabCrashTimestamps.getOrPut(tabId) { mutableListOf() }
+                list.removeAll { now - it > 5_000L }
+                list.add(now)
+                if (list.size > 2) {
+                    crashedTabs[tabId] = true
+                    currentNavCallback(tabId, null, null, false, 0, false, false)
+                    poolRevision += 1
+                } else {
+                    needsAutoRestoreTabs[tabId] = true
+                    currentSetNeedsAutoRestoreCallback(tabId, true)
+                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        poolRevision += 1
+                    }
+                }
             }
 
             override fun onKill(session: GeckoSession) {
+                holder.savedSessionState?.let { savedSessionStates[tabId] = it }
                 sessionPool.remove(tabId)
                 closeHolder(holder)
-                crashedTabs[tabId] = true
-                currentNavCallback(tabId, null, null, false, 0, false, false)
-                poolRevision += 1
+                needsAutoRestoreTabs[tabId] = true
+                currentSetNeedsAutoRestoreCallback(tabId, true)
+                if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    poolRevision += 1
+                }
             }
         }
 
@@ -1391,11 +1603,18 @@ fun BrowserScreen(
             isIncognito = isIncognito,
             lastAppliedSettingsSignature = buildSessionSignature(profile, currentSettings),
             requiresForcedContainerReload = wasReplacedForProfileChange,
-            pendingForcedLoadUrl = if (wasReplacedForProfileChange) previousLiveUrl else null
+            pendingForcedLoadUrl = if (wasReplacedForProfileChange) previousLiveUrl else null,
+            savedSessionState = savedSessionStates[tabId]
         )
 
         attachSessionDelegates(tabId, holder)
         session.open(runtime)
+        if (tabId == currentActiveTabId) {
+            runCatching {
+                session.setActive(true)
+                session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+            }
+        }
         GeckoEngineManager.attachTextExtractor(session)
         GeckoEngineManager.attachTranslator(session, tabId)
         sessionPool[tabId] = holder
@@ -1451,6 +1670,9 @@ fun BrowserScreen(
         staleIds.forEach { staleId ->
             closeHolder(sessionPool.remove(staleId))
             crashedTabs.remove(staleId)
+            tabCrashTimestamps.remove(staleId)
+            needsAutoRestoreTabs.remove(staleId)
+            savedSessionStates.remove(staleId)
             translatedTabs.remove(staleId)
             tabShowingOriginal.remove(staleId)
             translateBannerDismissed.remove(staleId)
@@ -1510,6 +1732,7 @@ fun BrowserScreen(
         activeTab.isSelfTest,
         activeTab.isIncognito,
         activeTab.reloadNonce,
+        activeTab.needsAutoRestore,
         activeProfile,
         state.settings,
         state.profileSyncNonce,
@@ -1537,6 +1760,40 @@ fun BrowserScreen(
         )
         if (existingBefore !== holder) {
             poolRevision += 1
+        }
+        runCatching {
+            holder.session.setActive(true)
+            holder.session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+        }
+
+        val shouldAutoRestore = needsAutoRestoreTabs[activeTab.id] == true || activeTab.needsAutoRestore
+        if (shouldAutoRestore) {
+            needsAutoRestoreTabs[activeTab.id] = false
+            currentSetNeedsAutoRestoreCallback(activeTab.id, false)
+            val stateToRestore = holder.savedSessionState
+                ?: savedSessionStates[activeTab.id]
+                ?: activeTab.savedSessionState
+            if (stateToRestore != null) {
+                holder.lastRequestedUrl = activeTab.url
+                holder.lastLoadedUrl = activeTab.url
+                holder.lastLoadedReloadNonce = activeTab.reloadNonce
+                runCatching {
+                    holder.session.restoreState(stateToRestore)
+                }.onFailure {
+                    if (activeTab.url.isNotBlank() && !activeTab.isSelfTest) {
+                        runCatching { holder.session.loadUri(activeTab.url) }
+                    }
+                }
+                return@LaunchedEffect
+            } else if (activeTab.url.isNotBlank() && !activeTab.isSelfTest) {
+                holder.lastRequestedUrl = activeTab.url
+                holder.lastLoadedUrl = activeTab.url
+                holder.lastLoadedReloadNonce = activeTab.reloadNonce
+                runCatching {
+                    holder.session.loadUri(activeTab.url)
+                }
+                return@LaunchedEffect
+            }
         }
 
         val forcedContainerReload = holder.requiresForcedContainerReload
@@ -2392,6 +2649,45 @@ fun BrowserScreen(
                     },
                     trackColor = Color.Transparent
                 )
+            }
+
+            // Floating 1-tap download button when active URL is a direct image
+            if (!activeTab.isStartPage && !isFullscreenContent && isDirectImageUrl(activeTab.url)) {
+                FilledTonalButton(
+                    onClick = {
+                        val holder = sessionPool[activeTab.id]
+                        startAuthenticatedDownload(
+                            session = holder?.session,
+                            url = activeTab.url,
+                            contentDisposition = null,
+                            mimeType = null,
+                            referer = null,
+                            headerCookie = null
+                        )
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp)
+                        .zIndex(6f)
+                        .testTag("download_direct_image_button"),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    ),
+                    elevation = ButtonDefaults.filledTonalButtonElevation(defaultElevation = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = "Скачать",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Скачать",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
             }
 
             // Scrim tap catcher while address bar is focused so tapping outside dismisses keyboard & suggestions

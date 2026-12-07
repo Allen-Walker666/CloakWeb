@@ -958,7 +958,9 @@ private fun CloakWebApp(
                     onCloseTab = viewModel::closeTab,
                     onCloseTabsSheet = { viewModel.setShowTabsSheet(false) },
                     onCloseHistorySheet = { viewModel.setShowHistorySheet(false) },
-                    onCloseProfileSheet = { viewModel.setShowProfileSheet(false) }
+                    onCloseProfileSheet = { viewModel.setShowProfileSheet(false) },
+                    onUpdateTabSavedSessionState = viewModel::updateTabSavedSessionState,
+                    onSetTabNeedsAutoRestore = viewModel::setTabNeedsAutoRestore
                 )
             }
 

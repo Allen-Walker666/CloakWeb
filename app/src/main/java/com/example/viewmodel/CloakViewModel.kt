@@ -441,6 +441,27 @@ class CloakViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateTabSavedSessionState(
+        tabId: String,
+        sessionState: org.mozilla.geckoview.GeckoSession.SessionState?
+    ) {
+        _uiState.update { state ->
+            val updatedTabs = state.tabs.map { tab ->
+                if (tab.id == tabId) tab.copy(savedSessionState = sessionState) else tab
+            }
+            state.copy(tabs = updatedTabs)
+        }
+    }
+
+    fun setTabNeedsAutoRestore(tabId: String, needsRestore: Boolean) {
+        _uiState.update { state ->
+            val updatedTabs = state.tabs.map { tab ->
+                if (tab.id == tabId) tab.copy(needsAutoRestore = needsRestore) else tab
+            }
+            state.copy(tabs = updatedTabs)
+        }
+    }
+
     // ---- History & Bookmarks ----
 
     fun recordHistoryVisit(tabId: String, url: String?, title: String?) {
